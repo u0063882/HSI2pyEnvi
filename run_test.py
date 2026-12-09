@@ -19,9 +19,9 @@ REFERENCE_CAPTURES = Path(r"D:\MOBA\MOBA_F10X_TRANSMITTANCE_4COLS\FX10")
 WHITE_REFS = None  # None uses SENSOR_PROFILES; FX10 uses the S03 white names.
 STRIPE_INDEX = None  # None uses the fixed sensor setting (1).
 
-# A missing response is generated automatically. Set True only if you
-# intentionally want to replace the stored response for this camera.
-REBUILD_RESPONSE = False
+# Rebuild the sensor response on every test run by default.
+# Set False to reuse an existing response without the raw captures.
+REBUILD_RESPONSE = True
 
 # None uses the sensor-specific defaults.
 X_RANGE = None

@@ -66,9 +66,11 @@ in Git by default; the native WLS files are already in the repository.
 Open `run_test.py` and change the settings at the top:
 `SENSOR`, `MEASUREMENT`, `OUTPUT_DIR`, and `REFERENCE_CAPTURES`.
 The example is configured for BLAUW10. Run with F5 or Ctrl+F5.
-If the fixed response does not yet exist, the script prepares it from
-the original capture folders directly (no need to copy them). Later runs
-reuse it. Set `REBUILD_RESPONSE = True` only when recalibrating.
+By default, `REBUILD_RESPONSE = True` regenerates the response on every
+test run from the original capture folders directly. Ensure the raw white/dark
+references are available on the offline PC. Set `REBUILD_RESPONSE = False`
+to reuse a precomputed response. The CLI convert and LabVIEW entry point
+continue to use the fixed response.
 `OVERWRITE_ENVI = True` permits replacing an existing output cube.
 
 The same options remain available through the CLI, including

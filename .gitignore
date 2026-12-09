@@ -6,3 +6,7 @@ __pycache__/
 # Local precomputed response and raw acquisitions
 references/*/captures/
 references/*/response.npz
+
+# Offline dependency installers
+wheels/
+*.whl
