@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from hsi2pyenvi import run, quantize, smooth_spectral, resolve_range, match_references, prepare_response, run_sensor, load_response, read_calibration, sensor_calibration, split_regions
+from hsi2pyenvi import run, quantize, smooth_spectral, resolve_range, match_references, prepare_response, run_sensor, load_response, read_calibration, sensor_calibration, split_regions, SENSOR_PROFILES
 
 
 class PipelineTests(unittest.TestCase):
@@ -151,6 +151,13 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(split_regions(np.array([],dtype=np.int32), "Y", 5, 3),
                          [(slice(0,5),slice(0,3))])
 
+    def test_fixed_wavelength_ranges(self):
+        for sensor, limits in (("FX10", (525, 970)), ("FX17", (1000, 1150))):
+            self.assertEqual(SENSOR_PROFILES[sensor]["wavelength_range"], limits)
+            wl, _ = read_calibration(sensor_calibration(sensor))
+            keep = wl[(wl >= limits[0]) & (wl <= limits[1])]
+            self.assertGreater(len(keep), 11)
+
     def test_native_camera_calibrations(self):
         for sensor, expected in (("FX10", 398.75), ("FX17", 936.36)):
             wl, fwhm = read_calibration(sensor_calibration(sensor))
@@ -176,4 +183,5 @@ class PipelineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 

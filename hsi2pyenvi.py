@@ -28,12 +28,12 @@ SENSOR_PROFILES = {
         "wavelength_range": (525, 970),
     },
     "FX17": {
-        # Set the actual bare-light capture name(s) and validated crops here.
+        # Set the actual bare-light capture name(s) and spatial crops here.
         # If exactly one WhiteRef exists, it can be detected automatically.
         "calibration_file": "wlcal1b.wls",
         "white_refs": (), "stripe_index": 1,
         "x_range": (1, math.inf), "y_range": (1, math.inf),
-        "wavelength_range": (-math.inf, math.inf),
+        "wavelength_range": (1000, 1150),
     },
 }
 
@@ -638,4 +638,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 

@@ -50,8 +50,8 @@ python hsi2pyenvi.py prepare-response FX17 --white-refs WhiteRef_actual_name
 The FX10 white names and stripe 1 match S03. For FX17, set the actual capture
 names and validated crop settings in `SENSOR_PROFILES` at the top of
 `hsi2pyenvi.py`; until then, preparation auto-detects only a single
-unambiguous WhiteRef, and conversion defaults to all spatial pixels and
-spectral bands. Use `--stripe-index` during preparation if necessary.
+unambiguous WhiteRef, and conversion defaults to all spatial pixels
+with a fixed 1000–1150 nm wavelength crop. Use `--stripe-index` during preparation if necessary.
 A matching dark capture is mandatory for the new preparation command.
 
 The saved `response.npz` contains both spectral calibration and the raw
@@ -86,7 +86,7 @@ For a first comparison, restrict to one measurement using
 `--measurements GROEN14` (replace with its actual folder name).
 Run `python hsi2pyenvi.py convert --help` for all options. Use FX17 instead of FX10 for the second sensor.
 
-FX10 defaults match S03 (FX17 defaults are provisional):
+FX10 defaults match S03 (FX17 spatial defaults remain provisional):
 
 - Match XML camera model, width, height, offsets, binning, exposure and gain;
   use closest creation time (on Windows) for sample dark references.
@@ -98,7 +98,8 @@ FX10 defaults match S03 (FX17 defaults are provisional):
 - Read images in numeric filename order; drop the first dark frame; reject
   dark frames using median +/- 3 scaled MAD; average the remaining darks.
 - MATLAB inclusive 1-based crops X=[170 600], Y=[5 -50] (last 50 excluded),
-  wavelength 525–970 nm. Scale dark-subtracted bare-light DN by relative
+  wavelength 525–970 nm. FX17 uses 1000–1150 nm. Both spectral ranges
+  are fixed sensor settings, not inferred from the reference. Scale dark-subtracted bare-light DN by relative
   exposure and linear gain, and divide the dark-subtracted sample by it.
   Clamp sample minus dark to -2 before division.
 - Invalid bare response <=0 or >=4090 becomes NaN. SG smoothing (11 bands,
@@ -157,4 +158,5 @@ Synthetic tests cover fixed-response preparation and reuse without raw captures,
 cropping, ENVI interleave/metadata, overwrite protection, quantization,
 and SG smoothing. The two actual camera WLS files are also tested. Real FX10/FX17
 acquisition data are still needed to verify numerical parity with MATLAB.
+
 
