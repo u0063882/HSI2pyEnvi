@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from hsi2pyenvi import run, quantize, smooth_spectral, resolve_range, match_references, prepare_response, run_sensor, load_response, read_calibration, sensor_calibration, split_regions, SENSOR_PROFILES
+from hsi2pyenvi import run, quantize, smooth_spectral, resolve_range, match_references, prepare_response, run_sensor, load_response, read_calibration, sensor_calibration, split_regions, SENSOR_PROFILES, run_measurement, labview_convert_measurement
 
 
 class PipelineTests(unittest.TestCase):
@@ -138,6 +138,23 @@ class PipelineTests(unittest.TestCase):
             np.testing.assert_array_equal(np.concatenate(parts,axis=0),expected)
             self.assertIn("Yrange: [3 4]", split[1].read_text())
             self.assertIn("lines = 2", split[1].read_text())
+            # A completed acquisition is supplied as a folder, not a batch root.
+            paths_latest = run_measurement(root / "sample", output_dir=Path(tmp)/"latest", **opts)
+            self.assertEqual([p.name for p in paths_latest], ["sample.hdr"])
+            np.testing.assert_array_equal(
+                np.fromfile(paths_latest[0].with_suffix(".dat"), dtype="<i2").reshape(3,5,10),
+                expected)
+            from unittest.mock import patch
+            with patch("hsi2pyenvi.run_sensor", return_value=paths_latest) as convert:
+                ok, result = labview_convert_measurement(str(root/"sample"), split_points=[2])
+                self.assertTrue(ok)
+                self.assertEqual(result, str(paths_latest[0]))
+                self.assertEqual(convert.call_args.args, ("FX10", root, root/"ENVI"))
+                self.assertEqual(convert.call_args.kwargs["measurements"], ["sample"])
+                self.assertEqual(convert.call_args.kwargs["split_points"], [2])
+            ok, result = labview_convert_measurement(str(root/"not_present"))
+            self.assertFalse(ok)
+            self.assertIn("FileNotFoundError", result)
             calibration.write_text("".join(f"{w+1} 5\n" for w in wavelengths))
             with self.assertRaisesRegex(ValueError, "grid differs"):
                 run_sensor("FX10", root, out2, reference_root=ref_root,
@@ -183,5 +200,6 @@ class PipelineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 
 

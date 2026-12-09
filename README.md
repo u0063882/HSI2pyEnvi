@@ -136,6 +136,34 @@ and Xrange/Yrange metadata describe that piece in original coordinates.
 All selected pixels are preserved exactly once. No full cube is allocated.
 The CLI equivalent is `convert FX10 ROOT OUTPUT --split-points 140 280 --split-axis X`.
 
+## Automatic conversion after acquisition (LabVIEW)
+
+After the camera has finished writing all PNG/TIFF frames and its XML,
+pass the full path of the new measurement folder (e.g. D:/Measurements/TA0)
+to `labview_convert_measurement` in `hsi2pyenvi.py`.
+
+```python
+labview_convert_measurement(measurement_folder, sensor="", output_dir="",
+                            split_points=None, split_axis="X")
+```
+
+Only the first argument is required. The sensor is inferred from XML
+Model_Name (FX10/FX17), and the default output is a sibling ENVI folder.
+Dark reference matching uses the measurement parent, including the
+measurement's own nested DarkRef folders. The precomputed sensor response
+must already exist. The function processes only this acquisition, returns
+(Boolean, newline-separated HDR paths or error string), and does not overwrite
+existing files. The batch function below remains available.
+
+For an external process (System Exec.vi), use:
+
+```cmd
+C:\Python310\python.exe run_latest.py "D:\Measurements\TA0"
+```
+
+Exit code 0 means success; 1 means failure. The Python Node is preferred
+if the caller needs the Boolean/String cluster directly.
+
 ## LabVIEW 2024 Q1
 
 Use Open Python Session (3.10), then Python Node with module path
@@ -158,5 +186,6 @@ Synthetic tests cover fixed-response preparation and reuse without raw captures,
 cropping, ENVI interleave/metadata, overwrite protection, quantization,
 and SG smoothing. The two actual camera WLS files are also tested. Real FX10/FX17
 acquisition data are still needed to verify numerical parity with MATLAB.
+
 
 

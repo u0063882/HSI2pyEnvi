@@ -594,6 +594,36 @@ def run_sensor(sensor, root, output_dir, *, reference_root=None, calibration_roo
                       datatype, apply_savgol, frame_len, degree, measurements, overwrite, sensor, path, split_points, split_axis)
 
 
+def run_measurement(measurement_folder, sensor=None, output_dir=None, **options):
+    """Convert exactly one completed acquisition, using its parent to match darks."""
+    folder = Path(measurement_folder).resolve()
+    if not folder.is_dir():
+        raise FileNotFoundError(f"Measurement folder not found: {folder}")
+    if is_ref(folder):
+        raise ValueError(f"Expected a sample measurement, not a reference: {folder}")
+    if sensor is None or not str(sensor).strip():
+        model = read_config(folder)["model"].upper()
+        candidates = [name for name in SENSOR_PROFILES if name in model]
+        if len(candidates) != 1:
+            raise ValueError(f"Cannot determine sensor from Model_Name={model!r}; supply FX10 or FX17")
+        sensor = candidates[0]
+    destination = folder.parent / "ENVI" if not output_dir else Path(output_dir)
+    if destination.resolve() == folder:
+        raise ValueError("Choose an output directory separate from the raw measurement")
+    return run_sensor(sensor, folder.parent, destination, measurements=[folder.name], **options)
+
+
+def labview_convert_measurement(measurement_folder, sensor="", output_dir="",
+                                split_points=None, split_axis="X"):
+    """Convert the latest acquisition; return success and newline-separated HDR paths."""
+    try:
+        paths = run_measurement(measurement_folder, sensor, output_dir,
+                                split_points=split_points, split_axis=split_axis)
+        return True, "\n".join(str(p) for p in paths)
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+
+
 def labview_run(sensor, root, output_dir, split_points=None, split_axis="X"):
     """Three strings and optional 1D cut array/axis -> Boolean, String."""
     try:
@@ -638,5 +668,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
 
