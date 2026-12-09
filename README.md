@@ -14,18 +14,17 @@ python -m unittest discover -s tests -v
 
 ## Calibration
 
-The MATLAB source calls `read_FXcalibFile` and `HC2hypercube`, which are
-not yet in the repository. Until the original WLS format is verified,
-provide an explicit CSV in the original spectral-row order, with one row
-for each raw frame spectral row, columns `wavelength_nm,fwhm_nm`.
-Export the actual MATLAB calibration (not an approximate linear grid):
+Python reads the original two-column, whitespace-delimited Specim WLS
+files directly, following `matlab_src/read_FXcalibFile.m`:
 
-```matlab
-cal = read_FXcalibFile('FX10');
-T = table(cal.wavelength_nm(:),cal.fwhm_nm(:), ...
-    'VariableNames',{'wavelength_nm','fwhm_nm'});
-writetable(T,'FX10_calibration.csv');
-```
+- FX10: `calibrations/FX10/wlcal2b_3210322.wls`
+- FX17: `calibrations/FX17/wlcal1b.wls`
+
+The first column is wavelength in nm and the second is FWHM in nm.
+Both files contain 224 bands; row order is preserved. No CSV or MATLAB
+export is required. These exact files are selected by `SENSOR_PROFILES`.
+The calibration grid is checked against the saved bare-light response
+before converting; if it changes, regenerate the response.
 
 The raw images must be monochrome TIFF or PNG; for 16-bit PNG the sBIT
 chunk, if present, supplies the significant-bit correction. Without sBIT
@@ -36,9 +35,9 @@ real data, especially any PNG without sBIT.
 ## Fixed sensor response (one-time setup)
 
 The sensor-specific folders are hard-coded relative to the Python module:
-`references/FX10` and `references/FX17`. Put the calibration CSV for each
-sensor in its folder as `calibration.csv`; place the corresponding raw bare
+`references/FX10` and `references/FX17`. Place the corresponding raw bare
 line-light and matching dark captures under its `captures/` subdirectory.
+The wavelength calibration is read automatically from `calibrations/`.
 See [references/README.md](references/README.md).
 
 Prepare a reusable response once per sensor:
@@ -57,9 +56,10 @@ A matching dark capture is mandatory for the new preparation command.
 
 The saved `response.npz` contains both spectral calibration and the raw
 dark-subtracted divisor, exposure and gain; it is not peak normalized.
-The original captures are not read during conversion. Only the NPZ is
+The original captures are not read during conversion. The NPZ and the native WLS file are
 needed on the offline PC (along with the sample's own dark references).
-The actual sensor files are local and are not tracked in Git by default.
+Raw reference captures and generated NPZ files are local and not tracked
+in Git by default; the native WLS files are already in the repository.
 
 ## Run (no interaction)
 
@@ -118,5 +118,5 @@ The function is synchronous and does not use a GUI.
 
 Synthetic tests cover fixed-response preparation and reuse without raw captures, sensor isolation, matching, outlier removal, numeric normalization,
 cropping, ENVI interleave/metadata, overwrite protection, quantization,
-and SG smoothing. Real FX10 data and the original calibration reader
-are still needed to verify numerical parity with MATLAB.
+and SG smoothing. The two actual camera WLS files are also tested. Real FX10/FX17
+acquisition data are still needed to verify numerical parity with MATLAB.

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from hsi2pyenvi import run, quantize, smooth_spectral, resolve_range, match_references, prepare_response, run_sensor, load_response
+from hsi2pyenvi import run, quantize, smooth_spectral, resolve_range, match_references, prepare_response, run_sensor, load_response, read_calibration, sensor_calibration
 
 
 class PipelineTests(unittest.TestCase):
@@ -15,9 +15,13 @@ class PipelineTests(unittest.TestCase):
             root.mkdir()
             wavelengths = np.arange(520, 981, 40)
             n = len(wavelengths)
-            calibration = Path(tmp) / "cal.csv"
-            calibration.write_text("wavelength_nm,fwhm_nm\n" +
-                                   "".join(f"{w},5\n" for w in wavelengths))
+            cal_root = Path(tmp) / "calibrations"
+            calibration = sensor_calibration("FX10", cal_root)
+            calibration.parent.mkdir(parents=True)
+            calibration.write_text("".join(f"{w} 5\n" for w in wavelengths))
+            calibration17 = sensor_calibration("FX17", cal_root)
+            calibration17.parent.mkdir(parents=True)
+            shutil.copyfile(calibration, calibration17)
             fields = dict(Model_Name="FX10", Width=8, Height=n, OffsetX=0, OffsetY=0,
                           BinningHorizontal=1, BinningVertical=1, Gain=1)
             def capture(name, exposure, frames):
@@ -58,15 +62,14 @@ class PipelineTests(unittest.TestCase):
                     apply_savgol=False)
 
             # Prepare a fixed response from a separate reference folder, then
-            # remove the raw captures: runtime requires only response.npz.
+            # remove the raw captures: runtime uses the response.npz and native WLS.
             ref_root = Path(tmp) / "references"
             ref_folder = ref_root / "FX10"
             captures = ref_folder / "captures"
             captures.mkdir(parents=True)
-            shutil.copyfile(calibration, ref_folder / "calibration.csv")
             for name in ("WhiteRef_light", "DarkRef_light"):
                 shutil.move(root / name, captures / name)
-            fixed = prepare_response("FX10", reference_root=ref_root,
+            fixed = prepare_response("FX10", reference_root=ref_root, calibration_root=cal_root,
                                      white_refs=("WhiteRef_light",))
             self.assertTrue(fixed.exists())
             # Independently prepare an FX17 response with half the bare-light DN.
@@ -78,29 +81,43 @@ class PipelineTests(unittest.TestCase):
                 with Image.open(image) as im:
                     signal = np.asarray(im).astype(np.int32)
                 Image.fromarray((100 + (signal-100)//2).astype(np.uint16)).save(image)
-            fx17_response = prepare_response("FX17", reference_root=ref_root)
+            fx17_response = prepare_response("FX17", reference_root=ref_root, calibration_root=cal_root)
             self.assertTrue(fx17_response.exists())
             shutil.rmtree(fx17_folder / "captures")
             shutil.rmtree(captures)
             out2 = Path(tmp) / "fixed_envi"
-            paths2 = run_sensor("FX10", root, out2, reference_root=ref_root,
+            paths2 = run_sensor("FX10", root, out2, reference_root=ref_root, calibration_root=cal_root,
                                 x_range=(2,6), y_range=(2,-1),
                                 wavelength_range=(550,950), apply_savgol=False)
             self.assertEqual(len(paths2), 1)
+            self.assertIn("calibrationfile: " + str(calibration), paths2[0].read_text())
+            self.assertIn("response_file: " + str(fixed), paths2[0].read_text())
             np.testing.assert_array_equal(np.fromfile(out2 / "sample.dat", dtype="<i2"), raw)
             with self.assertRaises(ValueError):
                 load_response("FX17", fixed)
             with self.assertRaises(ValueError):
-                run_sensor("FX17", root, out2, reference_root=ref_root)
+                run_sensor("FX17", root, out2, reference_root=ref_root, calibration_root=cal_root)
             root17 = Path(tmp) / "FX17"
             shutil.copytree(root, root17)
             for xml in root17.rglob("*.xml"):
                 xml.write_text(xml.read_text().replace("FX10", "FX17"))
             out17 = Path(tmp) / "fx17_envi"
-            run_sensor("FX17", root17, out17, reference_root=ref_root,
+            run_sensor("FX17", root17, out17, reference_root=ref_root, calibration_root=cal_root,
                        x_range=(2,6), y_range=(2,-1), wavelength_range=(550,950),
                        apply_savgol=False)
             np.testing.assert_array_equal(np.fromfile(out17 / "sample.dat", dtype="<i2"), 5000)
+            calibration.write_text("".join(f"{w+1} 5\n" for w in wavelengths))
+            with self.assertRaisesRegex(ValueError, "grid differs"):
+                run_sensor("FX10", root, out2, reference_root=ref_root,
+                           calibration_root=cal_root)
+
+    def test_native_camera_calibrations(self):
+        for sensor, expected in (("FX10", 398.75), ("FX17", 936.36)):
+            wl, fwhm = read_calibration(sensor_calibration(sensor))
+            self.assertEqual(len(wl), 224)
+            self.assertEqual(wl[0], expected)
+            self.assertTrue(np.all(np.diff(wl) > 0))
+            self.assertTrue(np.all(fwhm > 0))
 
     def test_rounding(self):
         a, n = quantize(np.array([.5,-.5,np.nan,40000,-40000]), 1)

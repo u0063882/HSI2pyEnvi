@@ -1,7 +1,6 @@
 """Non-interactive FX10/FX17 transmission pipeline based on MATLAB S03."""
 from pathlib import Path
 import argparse
-import csv
 import math
 import os
 import struct
@@ -19,8 +18,10 @@ DEFAULT_WHITE = ("WhiteRef_GROEN14_2018253555", "WhiteRef_GROEN14_2018527854")
 
 # Fixed paths relative to this script, independent of the current directory.
 REFERENCE_ROOT = Path(__file__).resolve().parent / "references"
+CALIBRATION_ROOT = Path(__file__).resolve().parent / "calibrations"
 SENSOR_PROFILES = {
     "FX10": {
+        "calibration_file": "wlcal2b_3210322.wls",
         "white_refs": DEFAULT_WHITE, "stripe_index": 1,
         "x_range": (170, 600), "y_range": (5, -50),
         "wavelength_range": (525, 970),
@@ -28,6 +29,7 @@ SENSOR_PROFILES = {
     "FX17": {
         # Set the actual bare-light capture name(s) and validated crops here.
         # If exactly one WhiteRef exists, it can be detected automatically.
+        "calibration_file": "wlcal1b.wls",
         "white_refs": (), "stripe_index": 1,
         "x_range": (1, math.inf), "y_range": (1, math.inf),
         "wavelength_range": (-math.inf, math.inf),
@@ -193,15 +195,20 @@ def dark_image(folder):
     return acc / keep.sum()
 
 
-def calibration_csv(path):
-    """Read explicit wavelength/FWHM CSV; no guessed WLS mapping."""
-    with open(path, newline="", encoding="utf-8-sig") as f:
-        rows = list(csv.DictReader(f))
-    wl = np.array([float(row["wavelength_nm"]) for row in rows])
-    fwhm = np.array([float(row["fwhm_nm"]) for row in rows])
-    if not len(wl) or not np.all(np.isfinite(wl)) or not np.all(np.isfinite(fwhm)):
-        raise ValueError("Calibration must contain finite wavelength_nm and fwhm_nm")
-    return wl, fwhm
+def read_calibration(path):
+    """Read the native Specim WLS file, as read_FXcalibFile.m does."""
+    path = Path(path)
+    values = np.loadtxt(path, ndmin=2)
+    if values.shape[1] != 2 or not len(values) or not np.isfinite(values).all():
+        raise ValueError(f"Expected two finite columns (wavelength, FWHM): {path}")
+    if np.any(values[:, 1] <= 0):
+        raise ValueError(f"Invalid FWHM in calibration: {path}")
+    return values[:, 0], values[:, 1]
+
+
+def sensor_calibration(sensor, calibration_root=None):
+    root = CALIBRATION_ROOT if calibration_root is None else Path(calibration_root)
+    return root / sensor / SENSOR_PROFILES[sensor]["calibration_file"]
 
 
 def scale(sample, reference):
@@ -327,7 +334,7 @@ def header_text(samples, lines, wl, fwhm, datatype, factor, metadata):
 
 def process_measurement(row, output_dir, calibration, response, ref_config, ref_path,
                         stripe_column, x_range, y_range, wavelength_range, datatype,
-                        apply_savgol, frame_len, degree, overwrite=False, calibration_file=""):
+                        apply_savgol, frame_len, degree, overwrite=False, calibration_file="", response_file=None):
     folder, config = row["measurement"], row["config"]
     if config is None or not row["dark"]:
         raise ValueError(f"No valid matched dark for {folder}")
@@ -368,6 +375,8 @@ def process_measurement(row, output_dir, calibration, response, ref_config, ref_
                 "reflectance_scale_factor": factor,
                 "data_ignore_value": -32768 if datatype == "int16" else "NaN",
                 "applySavgol": apply_savgol, "FrameLen": frame_len, "Degree": degree}
+    if response_file is not None:
+        metadata["response_file"] = str(response_file)
     clipped = 0
     with tempfile.TemporaryDirectory(dir=output_dir) as tmp:
         temp_dat, temp_hdr = Path(tmp)/"cube.dat", Path(tmp)/"cube.hdr"
@@ -401,7 +410,7 @@ def run(root, output_dir, calibration_file, *, white_refs=DEFAULT_WHITE, stripe_
         x_range=(170, 600), y_range=(5, -50), wavelength_range=(525, 970),
         datatype="int16", apply_savgol=True, frame_len=11, degree=2,
         measurements=None, overwrite=False):
-    calibration = calibration_csv(calibration_file)
+    calibration = read_calibration(calibration_file)
     response, config, ref_path, column = bare_response(root, white_refs, calibration[0], stripe_index)
     return _run_batch(root, output_dir, calibration, response, config, ref_path, column,
                       calibration_file, x_range, y_range, wavelength_range, datatype,
@@ -410,7 +419,7 @@ def run(root, output_dir, calibration_file, *, white_refs=DEFAULT_WHITE, stripe_
 
 def _run_batch(root, output_dir, calibration, response, config, ref_path, column,
                calibration_file, x_range, y_range, wavelength_range, datatype,
-               apply_savgol, frame_len, degree, measurements, overwrite, sensor=None):
+               apply_savgol, frame_len, degree, measurements, overwrite, sensor=None, response_file=None):
     if datatype not in ("int16", "single"):
         raise ValueError("datatype must be int16 or single")
     root, output_dir = Path(root).resolve(), Path(output_dir).resolve()
@@ -431,7 +440,7 @@ def _run_batch(root, output_dir, calibration, response, config, ref_path, column
                     raise ValueError(f"{row['measurement']} is {other}, not {sensor}")
     return [process_measurement(r, output_dir, calibration, response, config, ref_path, column,
                                 x_range, y_range, wavelength_range, datatype,
-                                apply_savgol, frame_len, degree, overwrite, calibration_file) for r in rows]
+                                apply_savgol, frame_len, degree, overwrite, calibration_file, response_file) for r in rows]
 
 
 def sensor_profile(sensor, reference_root=None):
@@ -442,11 +451,13 @@ def sensor_profile(sensor, reference_root=None):
     return sensor, SENSOR_PROFILES[sensor], root / sensor
 
 
-def prepare_response(sensor, *, reference_root=None, white_refs=None, stripe_index=None,
+def prepare_response(sensor, *, reference_root=None, calibration_root=None,
+                     white_refs=None, stripe_index=None,
                      overwrite=False):
     """One-time setup from fixed bare-light captures, not called by LabVIEW."""
     sensor, profile, folder = sensor_profile(sensor, reference_root)
-    calibration = calibration_csv(folder / "calibration.csv")
+    calibration_path = sensor_calibration(sensor, calibration_root)
+    calibration = read_calibration(calibration_path)
     captures = folder / "captures"
     names = tuple(white_refs or profile["white_refs"])
     if not names:
@@ -468,14 +479,14 @@ def prepare_response(sensor, *, reference_root=None, white_refs=None, stripe_ind
     if output.exists() and not overwrite:
         raise FileExistsError(f"Response already exists: {output}; use --overwrite intentionally")
     # Store the native grid and raw dark-subtracted DN with its acquisition settings.
-    # Avoid pickled objects and allow the offline PC to use just this one file.
+    # Avoid pickled objects; the native WLS remains the calibration authority.
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         target = Path(tmp) / "response.npz"
         np.savez(target, sensor=sensor, wavelength_nm=calibration[0],
                  fwhm_nm=calibration[1], response_dn=response,
                  exposure=config["ExposureTime"], gain=config["Gain"],
                  capture=ref_path.relative_to(folder).as_posix(), column=column,
-                 stripe_index=index)
+                 stripe_index=index, calibration_file=calibration_path.name)
         os.replace(target, output)
     print(f"Prepared {output}")
     return output
@@ -503,18 +514,24 @@ def load_response(sensor, path):
         return (wl, fwhm), response, config, str(data["capture"].item()), int(data["column"])
 
 
-def run_sensor(sensor, root, output_dir, *, reference_root=None, x_range=None,
+def run_sensor(sensor, root, output_dir, *, reference_root=None, calibration_root=None,
+               x_range=None,
                y_range=None, wavelength_range=None, datatype="int16",
                apply_savgol=True, frame_len=11, degree=2, measurements=None,
                overwrite=False):
     sensor, profile, folder = sensor_profile(sensor, reference_root)
     path = folder / "response.npz"
-    calibration, response, config, ref_path, column = load_response(sensor, path)
+    saved_calibration, response, config, ref_path, column = load_response(sensor, path)
+    calibration_path = sensor_calibration(sensor, calibration_root)
+    calibration = read_calibration(calibration_path)
+    if not all(np.array_equal(saved, native) for saved, native in zip(saved_calibration, calibration)):
+        raise ValueError(f"Response wavelength/FWHM grid differs from {calibration_path}; "
+                         "prepare-response again with --overwrite")
     return _run_batch(root, output_dir, calibration, response, config, folder / ref_path, column,
-                      path, profile["x_range"] if x_range is None else x_range,
+                      calibration_path, profile["x_range"] if x_range is None else x_range,
                       profile["y_range"] if y_range is None else y_range,
                       profile["wavelength_range"] if wavelength_range is None else wavelength_range,
-                      datatype, apply_savgol, frame_len, degree, measurements, overwrite, sensor)
+                      datatype, apply_savgol, frame_len, degree, measurements, overwrite, sensor, path)
 
 
 def labview_run(sensor, root, output_dir):

@@ -3,7 +3,6 @@ __pycache__/
 .venv/
 *.dat
 *.hdr
-# Local reference calibration and raw acquisitions
+# Local precomputed response and raw acquisitions
 references/*/captures/
-references/*/calibration.csv
 references/*/response.npz
