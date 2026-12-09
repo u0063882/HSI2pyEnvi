@@ -61,6 +61,19 @@ needed on the offline PC (along with the sample's own dark references).
 Raw reference captures and generated NPZ files are local and not tracked
 in Git by default; the native WLS files are already in the repository.
 
+## Run from VS Code
+
+Open `run_test.py` and change the settings at the top:
+`SENSOR`, `MEASUREMENT`, `OUTPUT_DIR`, and `REFERENCE_CAPTURES`.
+The example is configured for BLAUW10. Run with F5 or Ctrl+F5.
+If the fixed response does not yet exist, the script prepares it from
+the original capture folders directly (no need to copy them). Later runs
+reuse it. Set `REBUILD_RESPONSE = True` only when recalibrating.
+`OVERWRITE_ENVI = True` permits replacing an existing output cube.
+
+The same options remain available through the CLI, including
+`prepare-response FX10 --captures-root PATH` for external reference captures.
+
 ## Run (no interaction)
 
 ```cmd

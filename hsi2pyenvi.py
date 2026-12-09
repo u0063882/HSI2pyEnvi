@@ -452,13 +452,17 @@ def sensor_profile(sensor, reference_root=None):
 
 
 def prepare_response(sensor, *, reference_root=None, calibration_root=None,
-                     white_refs=None, stripe_index=None,
+                     captures_root=None, white_refs=None, stripe_index=None,
                      overwrite=False):
     """One-time setup from fixed bare-light captures, not called by LabVIEW."""
     sensor, profile, folder = sensor_profile(sensor, reference_root)
     calibration_path = sensor_calibration(sensor, calibration_root)
     calibration = read_calibration(calibration_path)
-    captures = folder / "captures"
+    folder = folder.resolve()
+    output = folder / "response.npz"
+    if output.exists() and not overwrite:
+        raise FileExistsError(f"Response already exists: {output}; use --overwrite intentionally")
+    captures = (folder / "captures" if captures_root is None else Path(captures_root)).resolve()
     names = tuple(white_refs or profile["white_refs"])
     if not names:
         names = tuple(sorted(p.name for p in captures.iterdir()
@@ -475,9 +479,11 @@ def prepare_response(sensor, *, reference_root=None, calibration_root=None,
     model = config["model"].upper()
     if any(other != sensor and other in model for other in SENSOR_PROFILES):
         raise ValueError(f"Bare-light capture is not from {sensor}")
-    output = folder / "response.npz"
-    if output.exists() and not overwrite:
-        raise FileExistsError(f"Response already exists: {output}; use --overwrite intentionally")
+    folder.mkdir(parents=True, exist_ok=True)
+    # Keep the original capture path as provenance; a source outside the
+    # repository is allowed and is not needed during conversion.
+    capture_path = (ref_path.relative_to(folder) if ref_path.is_relative_to(folder)
+                    else ref_path)
     # Store the native grid and raw dark-subtracted DN with its acquisition settings.
     # Avoid pickled objects; the native WLS remains the calibration authority.
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
@@ -485,7 +491,7 @@ def prepare_response(sensor, *, reference_root=None, calibration_root=None,
         np.savez(target, sensor=sensor, wavelength_nm=calibration[0],
                  fwhm_nm=calibration[1], response_dn=response,
                  exposure=config["ExposureTime"], gain=config["Gain"],
-                 capture=ref_path.relative_to(folder).as_posix(), column=column,
+                 capture=str(capture_path), column=column,
                  stripe_index=index, calibration_file=calibration_path.name)
         os.replace(target, output)
     print(f"Prepared {output}")
@@ -548,6 +554,7 @@ def main():
     sub = p.add_subparsers(dest="command", required=True)
     prep = sub.add_parser("prepare-response", help="One-time bare-light calibration")
     prep.add_argument("sensor", type=str.upper, choices=tuple(SENSOR_PROFILES))
+    prep.add_argument("--captures-root", help="Original folder containing bare-light and dark captures")
     prep.add_argument("--white-refs", nargs="+")
     prep.add_argument("--stripe-index", type=int)
     prep.add_argument("--overwrite", action="store_true")

@@ -72,6 +72,13 @@ class PipelineTests(unittest.TestCase):
             fixed = prepare_response("FX10", reference_root=ref_root, calibration_root=cal_root,
                                      white_refs=("WhiteRef_light",))
             self.assertTrue(fixed.exists())
+            external_reference_root = Path(tmp) / "external_responses"
+            external = prepare_response("FX10", reference_root=external_reference_root,
+                                        calibration_root=cal_root, captures_root=captures,
+                                        white_refs=("WhiteRef_light",))
+            self.assertTrue(external.is_file())
+            self.assertEqual(Path(load_response("FX10", external)[3]),
+                             captures / "WhiteRef_light")
             # Independently prepare an FX17 response with half the bare-light DN.
             fx17_folder = ref_root / "FX17"
             shutil.copytree(ref_folder, fx17_folder, ignore=shutil.ignore_patterns("response.npz"))
