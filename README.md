@@ -115,14 +115,36 @@ FX10 defaults match S03 (FX17 defaults are provisional):
 - On Linux creation times are approximated by birthtime where available,
   otherwise ctime; production target is Windows.
 
+## Optional spatial split
+
+The split is made after the configured X/Y crop and spectral processing.
+In `run_test.py`, set `SPLIT_POINTS` to zero, one or two strictly increasing
+integer cut positions in the cropped HC. Each cut is the last 1-based
+pixel/line in its preceding piece. `SPLIT_AXIS` is X (columns, default) or
+Y (scan lines). `None` or an empty array means no split.
+
+For example, a cropped width of 431 pixels:
+
+- `None` or `[]`: BLAUW10.hdr/.dat, unchanged.
+- `[200]`: BLAUW10_1 (columns 1–200), BLAUW10_2 (201–431).
+- `[140,280]`: BLAUW10_1 (1–140), BLAUW10_2 (141–280),
+  BLAUW10_3 (281–431).
+
+Each output keeps the same wavelengths, FWHM and scale, but its dimensions
+and Xrange/Yrange metadata describe that piece in original coordinates.
+All selected pixels are preserved exactly once. No full cube is allocated.
+The CLI equivalent is `convert FX10 ROOT OUTPUT --split-points 140 280 --split-axis X`.
+
 ## LabVIEW 2024 Q1
 
 Use Open Python Session (3.10), then Python Node with module path
-`hsi2pyenvi.py`, function `labview_run`. Supply three arguments:
+`hsi2pyenvi.py`, function `labview_run`. Supply three required arguments and optionally the split array and axis:
 
 1. sensor (String: FX10 or FX17)
 2. root (String)
 3. output_dir (String)
+4. split_points (1D I32 array, optional; empty = no split)
+5. split_axis (String, optional; X by default or Y)
 
 Return type cluster in order Boolean, String. On success the string
 contains absolute ENVI header paths separated by newlines. On failure
@@ -135,3 +157,4 @@ Synthetic tests cover fixed-response preparation and reuse without raw captures,
 cropping, ENVI interleave/metadata, overwrite protection, quantization,
 and SG smoothing. The two actual camera WLS files are also tested. Real FX10/FX17
 acquisition data are still needed to verify numerical parity with MATLAB.
+

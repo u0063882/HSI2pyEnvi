@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from hsi2pyenvi import run, quantize, smooth_spectral, resolve_range, match_references, prepare_response, run_sensor, load_response, read_calibration, sensor_calibration
+from hsi2pyenvi import run, quantize, smooth_spectral, resolve_range, match_references, prepare_response, run_sensor, load_response, read_calibration, sensor_calibration, split_regions
 
 
 class PipelineTests(unittest.TestCase):
@@ -113,10 +113,43 @@ class PipelineTests(unittest.TestCase):
                        x_range=(2,6), y_range=(2,-1), wavelength_range=(550,950),
                        apply_savgol=False)
             np.testing.assert_array_equal(np.fromfile(out17 / "sample.dat", dtype="<i2"), 5000)
+            # Use spatially distinct values so reassembly tests verify order,
+            # not merely the output shape or constant intensities.
+            for j in range(5):
+                frame = d + (np.arange(8)[None,:] + j) % 10
+                Image.fromarray(frame.astype(np.uint16)).save(root / "sample" / f"frame{j}.tif")
+            opts = dict(reference_root=ref_root, calibration_root=cal_root,
+                        x_range=(2,6), y_range=(2,-1), wavelength_range=(550,950),
+                        apply_savgol=False)
+            full = run_sensor("FX10", root, Path(tmp)/"unsplit", split_points=[], **opts)
+            expected = np.fromfile(full[0].with_suffix(".dat"), dtype="<i2").reshape(3,5,10)
+            split = run_sensor("FX10", root, Path(tmp)/"splitx",
+                               split_points=[2,4], split_axis="X", **opts)
+            self.assertEqual([p.name for p in split], ["sample_1.hdr","sample_2.hdr","sample_3.hdr"])
+            parts = [np.fromfile(p.with_suffix(".dat"),dtype="<i2").reshape(3,w,10)
+                     for p,w in zip(split,[2,2,1])]
+            np.testing.assert_array_equal(np.concatenate(parts,axis=1),expected)
+            self.assertIn("Xrange: [4 5]", split[1].read_text())
+            self.assertIn("samples = 1", split[2].read_text())
+            split = run_sensor("FX10", root, Path(tmp)/"splity",
+                               split_points=[1], split_axis="Y", **opts)
+            parts = [np.fromfile(p.with_suffix(".dat"),dtype="<i2").reshape(h,5,10)
+                     for p,h in zip(split,[1,2])]
+            np.testing.assert_array_equal(np.concatenate(parts,axis=0),expected)
+            self.assertIn("Yrange: [3 4]", split[1].read_text())
+            self.assertIn("lines = 2", split[1].read_text())
             calibration.write_text("".join(f"{w+1} 5\n" for w in wavelengths))
             with self.assertRaisesRegex(ValueError, "grid differs"):
                 run_sensor("FX10", root, out2, reference_root=ref_root,
                            calibration_root=cal_root)
+
+    def test_split_validation(self):
+        for points in ([0], [5], [2,2], [3,1], [1,2,3], [1.5], [[1]], True, [True]):
+            with self.subTest(points=points), self.assertRaises(ValueError):
+                split_regions(points, "X", 5, 3)
+        self.assertEqual(split_regions(None, "X", 5, 3), [(slice(0,5),slice(0,3))])
+        self.assertEqual(split_regions(np.array([],dtype=np.int32), "Y", 5, 3),
+                         [(slice(0,5),slice(0,3))])
 
     def test_native_camera_calibrations(self):
         for sensor, expected in (("FX10", 398.75), ("FX17", 936.36)):
@@ -143,3 +176,4 @@ class PipelineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

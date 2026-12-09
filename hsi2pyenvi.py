@@ -1,6 +1,7 @@
 """Non-interactive FX10/FX17 transmission pipeline based on MATLAB S03."""
 from pathlib import Path
 import argparse
+from contextlib import ExitStack
 import math
 import os
 import struct
@@ -332,9 +333,35 @@ def header_text(samples, lines, wl, fwhm, datatype, factor, metadata):
         "wavelength = " + vector(wl), "fwhm = " + vector(fwhm), ""])
 
 
+def split_regions(split_points, axis, nx, ny):
+    """Return non-overlapping (X, Y) slices in cropped cube coordinates.
+
+    Cut positions are MATLAB-style 1-based indices of the last pixel/line
+    in each preceding piece. At most two cuts (three pieces) are allowed.
+    """
+    axis = str(axis).strip().upper()
+    if axis not in ("X", "Y"):
+        raise ValueError("split_axis must be X or Y")
+    points = np.asarray([] if split_points is None else split_points)
+    if points.ndim != 1 or points.size > 2:
+        raise ValueError("split_points must be a 1D array of zero, one or two cut indices")
+    if points.size and (points.dtype.kind not in "iuf" or
+                        not np.all(np.isfinite(points)) or
+                        not np.all(points == np.floor(points))):
+        raise ValueError("split_points must contain finite integer indices")
+    n = nx if axis == "X" else ny
+    if points.size and (np.any(points <= 0) or np.any(points >= n) or
+                        np.any(np.diff(points.astype(float)) <= 0)):
+        raise ValueError(f"split_points must be strictly increasing between 1 and {n-1}")
+    cuts = [0, *points.astype(int).tolist(), n]
+    return [(slice(a, b), slice(0, ny)) if axis == "X" else
+            (slice(0, nx), slice(a, b)) for a, b in zip(cuts[:-1], cuts[1:])]
+
+
 def process_measurement(row, output_dir, calibration, response, ref_config, ref_path,
                         stripe_column, x_range, y_range, wavelength_range, datatype,
-                        apply_savgol, frame_len, degree, overwrite=False, calibration_file="", response_file=None):
+                        apply_savgol, frame_len, degree, overwrite=False, calibration_file="", response_file=None,
+                        split_points=None, split_axis="X"):
     folder, config = row["measurement"], row["config"]
     if config is None or not row["dark"]:
         raise ValueError(f"No valid matched dark for {folder}")
@@ -356,11 +383,15 @@ def process_measurement(row, output_dir, calibration, response, ref_config, ref_
     offset = offset_mode(files)
     divisor = response[bands] * scale(config, ref_config)
     factor = 1e7 if datatype == "int16" else 1
-    out = Path(output_dir) / folder.name
-    # Preserve names containing dots.
-    hdr, dat = Path(str(out)+".hdr"), Path(str(out)+".dat")
-    if not overwrite and (hdr.exists() or dat.exists()):
-        raise FileExistsError(f"Output already exists: {out}")
+    regions = split_regions(split_points, split_axis, xs.stop-xs.start, len(files))
+    outputs = []
+    for i, (px, py) in enumerate(regions, 1):
+        name = folder.name if len(regions) == 1 else f"{folder.name}_{i}"
+        out = Path(output_dir) / name
+        hdr, dat = Path(str(out)+".hdr"), Path(str(out)+".dat")
+        if not overwrite and (hdr.exists() or dat.exists()):
+            raise FileExistsError(f"Output already exists: {out}")
+        outputs.append((hdr, dat, px, py))
     metadata = {"path": str(folder), "pathD": str(dark_path), "pathW": "",
                 "exp": config["ExposureTime"], "gain": config["Gain"],
                 "expD": dark_config["ExposureTime"], "gainD": dark_config["Gain"],
@@ -379,9 +410,11 @@ def process_measurement(row, output_dir, calibration, response, ref_config, ref_
         metadata["response_file"] = str(response_file)
     clipped = 0
     with tempfile.TemporaryDirectory(dir=output_dir) as tmp:
-        temp_dat, temp_hdr = Path(tmp)/"cube.dat", Path(tmp)/"cube.hdr"
-        with open(temp_dat, "wb") as stream:
-            for file in files:
+        pairs = [(Path(tmp)/f"cube{i}.hdr", Path(tmp)/f"cube{i}.dat")
+                 for i in range(len(outputs))]
+        with ExitStack() as stack:
+            streams = [stack.enter_context(open(dat, "wb")) for _, dat in pairs]
+            for line, file in enumerate(files):
                 frame = read_frame(file, offset)
                 if frame.shape != dark.shape:
                     raise ValueError(f"Sample/dark shape mismatch: {file}")
@@ -395,31 +428,48 @@ def process_measurement(row, output_dir, calibration, response, ref_config, ref_
                     clipped += count
                 else:
                     a = a.astype("<f4")
-                a.tofile(stream)
-        temp_hdr.write_text(header_text(xs.stop-xs.start, len(files), wl[bands], fwhm[bands],
-                                        datatype, factor, metadata), encoding="utf-8")
-        os.replace(temp_dat, dat)
-        os.replace(temp_hdr, hdr)
+                for stream, (_, _, px, py) in zip(streams, outputs):
+                    if py.start <= line < py.stop:
+                        a[px].tofile(stream)
+        for (temp_hdr, _), (_, _, px, py) in zip(pairs, outputs):
+            piece_metadata = metadata.copy()
+            if len(regions) > 1:
+                piece_metadata.update(
+                    Xrange=f"[{xs.start+px.start+1} {xs.start+px.stop}]",
+                    Yrange=f"[{ys.start+py.start+1} {ys.start+py.stop}]",
+                    split_axis=str(split_axis).upper(),
+                    split_parent_xrange=metadata["Xrange"],
+                    split_parent_yrange=metadata["Yrange"],
+                )
+            temp_hdr.write_text(header_text(px.stop-px.start, py.stop-py.start,
+                                            wl[bands], fwhm[bands], datatype, factor,
+                                            piece_metadata), encoding="utf-8")
+        for (temp_hdr, temp_dat), (hdr, dat, _, _) in zip(pairs, outputs):
+            os.replace(temp_dat, dat)
+            os.replace(temp_hdr, hdr)
     if clipped:
         warnings.warn(f"{folder.name}: clipped {clipped} values at scale {factor:g}")
-    print(f"Exported {hdr}")
-    return hdr
+    for hdr, _, _, _ in outputs:
+        print(f"Exported {hdr}")
+    return [hdr for hdr, _, _, _ in outputs]
 
 
 def run(root, output_dir, calibration_file, *, white_refs=DEFAULT_WHITE, stripe_index=1,
         x_range=(170, 600), y_range=(5, -50), wavelength_range=(525, 970),
         datatype="int16", apply_savgol=True, frame_len=11, degree=2,
-        measurements=None, overwrite=False):
+        measurements=None, overwrite=False, split_points=None, split_axis="X"):
     calibration = read_calibration(calibration_file)
     response, config, ref_path, column = bare_response(root, white_refs, calibration[0], stripe_index)
     return _run_batch(root, output_dir, calibration, response, config, ref_path, column,
                       calibration_file, x_range, y_range, wavelength_range, datatype,
-                      apply_savgol, frame_len, degree, measurements, overwrite)
+                      apply_savgol, frame_len, degree, measurements, overwrite,
+                      split_points=split_points, split_axis=split_axis)
 
 
 def _run_batch(root, output_dir, calibration, response, config, ref_path, column,
                calibration_file, x_range, y_range, wavelength_range, datatype,
-               apply_savgol, frame_len, degree, measurements, overwrite, sensor=None, response_file=None):
+               apply_savgol, frame_len, degree, measurements, overwrite, sensor=None, response_file=None,
+               split_points=None, split_axis="X"):
     if datatype not in ("int16", "single"):
         raise ValueError("datatype must be int16 or single")
     root, output_dir = Path(root).resolve(), Path(output_dir).resolve()
@@ -438,9 +488,13 @@ def _run_batch(root, output_dir, calibration, response, config, ref_path, column
             for other in SENSOR_PROFILES:
                 if other != sensor and other in model:
                     raise ValueError(f"{row['measurement']} is {other}, not {sensor}")
-    return [process_measurement(r, output_dir, calibration, response, config, ref_path, column,
-                                x_range, y_range, wavelength_range, datatype,
-                                apply_savgol, frame_len, degree, overwrite, calibration_file, response_file) for r in rows]
+    paths = []
+    for row in rows:
+        paths.extend(process_measurement(row, output_dir, calibration, response, config,
+                                         ref_path, column, x_range, y_range, wavelength_range,
+                                         datatype, apply_savgol, frame_len, degree, overwrite,
+                                         calibration_file, response_file, split_points, split_axis))
+    return paths
 
 
 def sensor_profile(sensor, reference_root=None):
@@ -524,7 +578,7 @@ def run_sensor(sensor, root, output_dir, *, reference_root=None, calibration_roo
                x_range=None,
                y_range=None, wavelength_range=None, datatype="int16",
                apply_savgol=True, frame_len=11, degree=2, measurements=None,
-               overwrite=False):
+               overwrite=False, split_points=None, split_axis="X"):
     sensor, profile, folder = sensor_profile(sensor, reference_root)
     path = folder / "response.npz"
     saved_calibration, response, config, ref_path, column = load_response(sensor, path)
@@ -537,13 +591,13 @@ def run_sensor(sensor, root, output_dir, *, reference_root=None, calibration_roo
                       calibration_path, profile["x_range"] if x_range is None else x_range,
                       profile["y_range"] if y_range is None else y_range,
                       profile["wavelength_range"] if wavelength_range is None else wavelength_range,
-                      datatype, apply_savgol, frame_len, degree, measurements, overwrite, sensor, path)
+                      datatype, apply_savgol, frame_len, degree, measurements, overwrite, sensor, path, split_points, split_axis)
 
 
-def labview_run(sensor, root, output_dir):
-    """Three LabVIEW strings -> cluster Boolean, String; no calibration prompts."""
+def labview_run(sensor, root, output_dir, split_points=None, split_axis="X"):
+    """Three strings and optional 1D cut array/axis -> Boolean, String."""
     try:
-        paths = run_sensor(sensor, root, output_dir)
+        paths = run_sensor(sensor, root, output_dir, split_points=split_points, split_axis=split_axis)
         return True, "\n".join(str(p) for p in paths)
     except Exception as exc:
         return False, f"{type(exc).__name__}: {exc}"
@@ -570,6 +624,9 @@ def main():
     convert.add_argument("--frame-len", type=int, default=11)
     convert.add_argument("--degree", type=int, default=2)
     convert.add_argument("--measurements", nargs="+")
+    convert.add_argument("--split-points", nargs="*", type=int,
+                         help="Cut after these 1-based cropped indices (0-2 cuts)")
+    convert.add_argument("--split-axis", choices=("X", "Y"), default="X")
     convert.add_argument("--overwrite", action="store_true")
     args = vars(p.parse_args())
     if args.pop("command") == "prepare-response":
@@ -581,3 +638,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
