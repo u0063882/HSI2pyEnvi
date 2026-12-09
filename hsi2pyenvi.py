@@ -25,7 +25,7 @@ SENSOR_PROFILES = {
         "calibration_file": "wlcal2b_3210322.wls",
         "white_refs": DEFAULT_WHITE, "stripe_index": 1,
         "x_range": (1, math.inf), "y_range": (1, math.inf),
-        "split_three": (350, 750),
+        "split_points": [350, 750],
         "wavelength_range": (525, 970),
     },
     "FX17": {
@@ -34,7 +34,7 @@ SENSOR_PROFILES = {
         "calibration_file": "wlcal1b.wls",
         "white_refs": (), "stripe_index": 1,
         "x_range": (1, math.inf), "y_range": (1, math.inf),
-        "split_three": (200, 420),
+        "split_points": [200, 420],
         "wavelength_range": (1000, 1150),
     },
 }
@@ -649,15 +649,13 @@ def run_sensor(sensor, root, output_dir, *, reference_root=None, calibration_roo
                y_range=None, wavelength_range=None, datatype="int16",
                apply_savgol=True, frame_len=11, degree=2, measurements=None,
                overwrite=False, split_points=None, split_axis="X",
-               reference_failure=None, messages=None, split_three=False):
+               reference_failure=None, messages=None):
     sensor, profile, folder = sensor_profile(sensor, reference_root)
-    preset_points = None
-    if split_three:
-        if split_points is not None and np.asarray(split_points).size:
-            raise ValueError("Use split_three or manual split_points, not both")
-        if str(split_axis).strip().upper() != "X":
-            raise ValueError("The three-egg sensor preset splits along X")
-        preset_points = profile["split_three"]
+    # The configured cuts are original 1-based X coordinates. Explicit
+    # Python-only manual overrides retain their existing cropped-index semantics.
+    preset_points = profile["split_points"] if split_points is None else None
+    if split_points is None:
+        split_axis = "X"
     path = folder / "response.npz"
     calibration_path = sensor_calibration(sensor, calibration_root)
     calibration = read_calibration(calibration_path)
@@ -701,25 +699,21 @@ def run_measurement(measurement_folder, sensor=None, output_dir=None, **options)
     return run_sensor(sensor, folder.parent, destination, measurements=[folder.name], **options)
 
 
-def labview_convert_measurement(measurement_folder, sensor="", output_dir="",
-                                split_points=None, split_axis="X", split_three=False):
+def labview_convert_measurement(measurement_folder, sensor="", output_dir=""):
     """Convert the latest acquisition; return success and newline-separated HDR paths."""
     try:
         messages = []
-        paths = run_measurement(measurement_folder, sensor, output_dir,
-                                split_points=split_points, split_axis=split_axis, messages=messages,
-                                split_three=split_three)
+        paths = run_measurement(measurement_folder, sensor, output_dir, messages=messages)
         return True, "\n".join(messages + [str(p) for p in paths])
     except Exception as exc:
         return False, f"{type(exc).__name__}: {exc}"
 
 
-def labview_run(sensor, root, output_dir, split_points=None, split_axis="X", split_three=False):
-    """Three strings and optional 1D cut array/axis -> Boolean, String."""
+def labview_run(sensor, root, output_dir):
+    """Three strings -> Boolean, String; splitting follows the sensor profile."""
     try:
         messages = []
-        paths = run_sensor(sensor, root, output_dir, split_points=split_points,
-                           split_axis=split_axis, messages=messages, split_three=split_three)
+        paths = run_sensor(sensor, root, output_dir, messages=messages)
         return True, "\n".join(messages + [str(p) for p in paths])
     except Exception as exc:
         return False, f"{type(exc).__name__}: {exc}"
@@ -747,10 +741,6 @@ def main():
     convert.add_argument("--frame-len", type=int, default=11)
     convert.add_argument("--degree", type=int, default=2)
     convert.add_argument("--measurements", nargs="+")
-    convert.add_argument("--split-points", nargs="*", type=int,
-                         help="Cut after these 1-based cropped indices (0-2 cuts)")
-    convert.add_argument("--split-axis", choices=("X", "Y"), default="X")
-    convert.add_argument("--split-three", action="store_true", help="Use the sensor three-egg preset")
     convert.add_argument("--overwrite", action="store_true")
     args = vars(p.parse_args())
     if args.pop("command") == "prepare-response":

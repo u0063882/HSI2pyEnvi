@@ -145,32 +145,28 @@ Current sensor defaults retain the full spatial acquisition:
 - On Linux creation times are approximated by birthtime where available,
   otherwise ctime; production target is Windows.
 
-## Optional spatial split
+## Sensor-specific spatial splitting
 
-The split is made after the configured X/Y crop and spectral processing.
-In `run_test.py`, set `SPLIT_POINTS` to zero, one or two strictly increasing
-integer cut positions in the cropped HC. Each cut is the last 1-based
-pixel/line in its preceding piece. `SPLIT_AXIS` is X (columns, default) or
-Y (scan lines). `None` or an empty array means no split.
+Configure the original 1-based X (column) cutoff array in `SENSOR_PROFILES`
+at the top of `hsi2pyenvi.py`:
 
-For sensor-specific three-egg splitting, set `SPLIT_THREE = True`
-and leave `SPLIT_POINTS = None`. The presets split along X at original
-camera column indices (FX10: 350, 750; FX17: 200, 420), even if a crop
-is later specified. Both cuts must be inside the selected X range.
-The default `SPLIT_THREE = False` plus empty cuts still exports one cube.
-CLI: `--split-three`.
+- FX10: `"split_points": [350, 750]`
+- FX17: `"split_points": [200, 420]`
 
-For example, a cropped width of 431 pixels:
+The number of pieces is one more than the number of cuts. An empty array
+or `None` in the sensor profile exports the whole cube. A single cutoff
+exports two cubes; two cutoffs export three. No separate split-three
+switch or split-axis input is needed for normal operation.
 
-- `None` or `[]`: BLAUW10.hdr/.dat, unchanged.
-- `[200]`: BLAUW10_1 (columns 1–200), BLAUW10_2 (201–431).
-- `[140,280]`: BLAUW10_1 (1–140), BLAUW10_2 (141–280),
-  BLAUW10_3 (281–431).
+Every cut is the last original camera X pixel included in the preceding
+piece. With no spatial cropping, FX10 [350, 750] yields columns 1–350,
+351–750 and 751–end. If cropping is enabled later, both original cut
+indices must lie inside the cropped width. Files are named
+TA0_1.hdr/.dat, TA0_2.hdr/.dat and TA0_3.hdr/.dat (unsplit: TA0.hdr/.dat).
+Each output retains its own dimensions, original-coordinate crop metadata,
+wavelength grid, FWHM and scale. No full cube is allocated.
 
-Each output keeps the same wavelengths, FWHM and scale, but its dimensions
-and Xrange/Yrange metadata describe that piece in original coordinates.
-All selected pixels are preserved exactly once. No full cube is allocated.
-The CLI equivalent is `convert FX10 ROOT OUTPUT --split-points 140 280 --split-axis X`.
+The VS Code test, CLI and LabVIEW entry points use these same settings.
 
 ## Automatic conversion after acquisition (LabVIEW)
 
@@ -179,12 +175,13 @@ pass the full path of the new measurement folder (e.g. D:/Measurements/TA0)
 to `labview_convert_measurement` in `hsi2pyenvi.py`.
 
 ```python
-labview_convert_measurement(measurement_folder, sensor="", output_dir="",
-                            split_points=None, split_axis="X", split_three=False)
+labview_convert_measurement(measurement_folder, sensor="", output_dir="")
 ```
 
 Only the first argument is required. The sensor is inferred from XML
 Model_Name (FX10/FX17), and the default output is a sibling ENVI folder.
+A missing output directory is created automatically, including parent directories.
+The sensor profile determines splitting.
 Dark reference matching uses the measurement parent, including the
 measurement's own nested DarkRef folders. A missing precomputed sensor response
 triggers DN fallback. The function processes only this acquisition, returns
@@ -203,14 +200,11 @@ if the caller needs the Boolean/String cluster directly.
 ## LabVIEW 2024 Q1
 
 Use Open Python Session (3.10), then Python Node with module path
-`hsi2pyenvi.py`, function `labview_run`. Supply three required arguments and optionally the split array and axis:
+`hsi2pyenvi.py`, function `labview_run`. Supply three required arguments:
 
 1. sensor (String: FX10 or FX17)
 2. root (String)
 3. output_dir (String)
-4. split_points (1D I32 array, optional; empty = no split)
-5. split_axis (String, optional; X by default or Y)
-6. split_three (Boolean, optional; True selects the sensor presets, leave split_points empty)
 
 Return type cluster in order Boolean, String. On success the string
 contains absolute ENVI header paths separated by newlines, preceded by any

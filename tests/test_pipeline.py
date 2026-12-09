@@ -10,6 +10,12 @@ from hsi2pyenvi import run, quantize, smooth_spectral, resolve_range, match_refe
 
 class PipelineTests(unittest.TestCase):
     def test_full_pipeline(self):
+        from unittest.mock import patch
+        # Most synthetic acquisitions are only eight columns wide.
+        for sensor in ("FX10", "FX17"):
+            patcher = patch.dict(SENSOR_PROFILES[sensor], {"split_points": []})
+            patcher.start()
+            self.addCleanup(patcher.stop)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "FX10"
             root.mkdir()
@@ -144,14 +150,13 @@ class PipelineTests(unittest.TestCase):
             np.testing.assert_array_equal(
                 np.fromfile(paths_latest[0].with_suffix(".dat"), dtype="<i2").reshape(3,5,10),
                 expected)
-            from unittest.mock import patch
             with patch("hsi2pyenvi.run_sensor", return_value=paths_latest) as convert:
-                ok, result = labview_convert_measurement(str(root/"sample"), split_points=[2])
+                ok, result = labview_convert_measurement(str(root/"sample"))
                 self.assertTrue(ok)
                 self.assertEqual(result, str(paths_latest[0]))
                 self.assertEqual(convert.call_args.args, ("FX10", root, root/"ENVI"))
                 self.assertEqual(convert.call_args.kwargs["measurements"], ["sample"])
-                self.assertEqual(convert.call_args.kwargs["split_points"], [2])
+                self.assertNotIn("split_points", convert.call_args.kwargs)
             ok, result = labview_convert_measurement(str(root/"not_present"))
             self.assertFalse(ok)
             self.assertIn("FileNotFoundError", result)
@@ -161,17 +166,25 @@ class PipelineTests(unittest.TestCase):
             full_header = full_spatial[0].read_text()
             self.assertIn("samples = 8", full_header)
             self.assertIn("lines = 5", full_header)
-            with patch.dict(SENSOR_PROFILES["FX10"], {"split_three": (3,5)}):
+            with patch.dict(SENSOR_PROFILES["FX10"], {"split_points": [3,5]}):
                 preset = run_sensor("FX10", root, Path(tmp)/"preset",
-                                    split_three=True, **opts)
+                                    **opts)
                 parts = [np.fromfile(p.with_suffix(".dat"),dtype="<i2").reshape(3,w,10)
                          for p,w in zip(preset,[2,2,1])]
                 np.testing.assert_array_equal(np.concatenate(parts,axis=1), expected)
                 self.assertIn("Xrange: [2 3]",preset[0].read_text())
                 self.assertIn("Xrange: [6 6]",preset[2].read_text())
-            with self.assertRaisesRegex(ValueError,"manual split_points"):
-                run_sensor("FX10", root, Path(tmp)/"conflict", split_three=True,
-                           split_points=[2], **opts)
+            with patch.dict(SENSOR_PROFILES["FX10"], {"split_points": [3]}):
+                two = run_sensor("FX10", root, Path(tmp)/"preset_two", **opts)
+                self.assertEqual(len(two), 2)
+                self.assertIn("Xrange: [2 3]", two[0].read_text())
+                self.assertIn("Xrange: [4 6]", two[1].read_text())
+            with patch.dict(SENSOR_PROFILES["FX10"], {"split_points": None}):
+                one = run_sensor("FX10", root, Path(tmp)/"preset_none", **opts)
+                self.assertEqual([p.name for p in one], ["sample.hdr"])
+                np.testing.assert_array_equal(
+                    np.fromfile(one[0].with_suffix(".dat"), dtype="<i2").reshape(3,5,10),
+                    expected)
 
             # Missing white response, missing sample dark, and both missing:
             # raw DN is exported exactly (no gain scaling, smoothing or clipping).
@@ -237,8 +250,8 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(SENSOR_PROFILES[sensor]["wavelength_range"], limits)
             self.assertEqual(SENSOR_PROFILES[sensor]["x_range"], (1,float("inf")))
             self.assertEqual(SENSOR_PROFILES[sensor]["y_range"], (1,float("inf")))
-            self.assertEqual(SENSOR_PROFILES[sensor]["split_three"],
-                             (350,750) if sensor == "FX10" else (200,420))
+            self.assertEqual(SENSOR_PROFILES[sensor]["split_points"],
+                             [350,750] if sensor == "FX10" else [200,420])
             wl, _ = read_calibration(sensor_calibration(sensor))
             keep = wl[(wl >= limits[0]) & (wl <= limits[1])]
             self.assertGreater(len(keep), 11)
