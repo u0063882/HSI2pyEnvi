@@ -34,7 +34,8 @@ DEGREE = 2
 OVERWRITE_ENVI = False
 
 # Cut after these 1-based indices in the cropped HC (0, 1 or 2 cuts).
-SPLIT_POINTS = None  # e.g. [140, 280] gives three pieces
+SPLIT_THREE = False  # True uses sensor-specific original X cutoffs
+SPLIT_POINTS = None  # Manual cuts (leave empty when using SPLIT_THREE)
 SPLIT_AXIS = "X"    # X = columns, Y = scan lines
 
 
@@ -65,7 +66,7 @@ def main():
         datatype=DATATYPE, apply_savgol=APPLY_SAVGOL,
         frame_len=FRAME_LEN, degree=DEGREE,
         overwrite=OVERWRITE_ENVI, split_points=SPLIT_POINTS, split_axis=SPLIT_AXIS,
-        reference_failure=reference_failure, messages=messages,
+        reference_failure=reference_failure, messages=messages, split_three=SPLIT_THREE,
     )
     print("\n".join(messages) if messages else "Success!")
     for path in paths:
@@ -74,5 +75,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
 

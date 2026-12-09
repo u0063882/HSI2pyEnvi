@@ -48,7 +48,7 @@ python hsi2pyenvi.py prepare-response FX17 --white-refs WhiteRef_actual_name
 ```
 
 The FX10 white names and stripe 1 match S03. For FX17, set the actual capture
-names and validated crop settings in `SENSOR_PROFILES` at the top of
+names and sensor settings in `SENSOR_PROFILES` at the top of
 `hsi2pyenvi.py`; until then, preparation auto-detects only a single
 unambiguous WhiteRef, and conversion defaults to all spatial pixels
 with a fixed 1000–1150 nm wavelength crop. Use `--stripe-index` during preparation if necessary.
@@ -114,7 +114,7 @@ For a first comparison, restrict to one measurement using
 `--measurements GROEN14` (replace with its actual folder name).
 Run `python hsi2pyenvi.py convert --help` for all options. Use FX17 instead of FX10 for the second sensor.
 
-FX10 defaults match S03 (FX17 spatial defaults remain provisional):
+Current sensor defaults retain the full spatial acquisition:
 
 - Match XML camera model, width, height, offsets, binning, exposure and gain;
   use closest creation time (on Windows) for sample dark references.
@@ -125,8 +125,9 @@ FX10 defaults match S03 (FX17 spatial defaults remain provisional):
   `--stripe-index`. An absent bare-light dark gives a warning as in MATLAB.
 - Read images in numeric filename order; drop the first dark frame; reject
   dark frames using median +/- 3 scaled MAD; average the remaining darks.
-- MATLAB inclusive 1-based crops X=[170 600], Y=[5 -50] (last 50 excluded),
-  wavelength 525–970 nm. FX17 uses 1000–1150 nm. Both spectral ranges
+- No spatial cropping by default (all X columns and Y scan lines). The optional
+  X/Y crops remain MATLAB inclusive, 1-based. FX10 wavelength 525–970 nm;
+  FX17 uses 1000–1150 nm. Both spectral ranges
   are fixed sensor settings, not inferred from the reference. Scale dark-subtracted bare-light DN by relative
   exposure and linear gain, and divide the dark-subtracted sample by it.
   Clamp sample minus dark to -2 before division.
@@ -152,6 +153,13 @@ integer cut positions in the cropped HC. Each cut is the last 1-based
 pixel/line in its preceding piece. `SPLIT_AXIS` is X (columns, default) or
 Y (scan lines). `None` or an empty array means no split.
 
+For sensor-specific three-egg splitting, set `SPLIT_THREE = True`
+and leave `SPLIT_POINTS = None`. The presets split along X at original
+camera column indices (FX10: 350, 750; FX17: 200, 420), even if a crop
+is later specified. Both cuts must be inside the selected X range.
+The default `SPLIT_THREE = False` plus empty cuts still exports one cube.
+CLI: `--split-three`.
+
 For example, a cropped width of 431 pixels:
 
 - `None` or `[]`: BLAUW10.hdr/.dat, unchanged.
@@ -172,7 +180,7 @@ to `labview_convert_measurement` in `hsi2pyenvi.py`.
 
 ```python
 labview_convert_measurement(measurement_folder, sensor="", output_dir="",
-                            split_points=None, split_axis="X")
+                            split_points=None, split_axis="X", split_three=False)
 ```
 
 Only the first argument is required. The sensor is inferred from XML
@@ -202,6 +210,7 @@ Use Open Python Session (3.10), then Python Node with module path
 3. output_dir (String)
 4. split_points (1D I32 array, optional; empty = no split)
 5. split_axis (String, optional; X by default or Y)
+6. split_three (Boolean, optional; True selects the sensor presets, leave split_points empty)
 
 Return type cluster in order Boolean, String. On success the string
 contains absolute ENVI header paths separated by newlines, preceded by any
@@ -215,6 +224,7 @@ Synthetic tests cover fixed-response preparation and reuse without raw captures,
 cropping, ENVI interleave/metadata, overwrite protection, quantization,
 and SG smoothing. The two actual camera WLS files are also tested. Real FX10/FX17
 acquisition data are still needed to verify numerical parity with MATLAB.
+
 
 
 

@@ -11,6 +11,7 @@ def main():
     parser.add_argument("--output-dir", default="")
     parser.add_argument("--split-points", type=int, nargs="*")
     parser.add_argument("--split-axis", choices=("X", "Y"), default="X")
+    parser.add_argument("--split-three", action="store_true")
     args = parser.parse_args()
     success, message = labview_convert_measurement(**vars(args))
     print(message)
@@ -19,3 +20,4 @@ def main():
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

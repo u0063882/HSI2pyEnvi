@@ -155,6 +155,24 @@ class PipelineTests(unittest.TestCase):
             ok, result = labview_convert_measurement(str(root/"not_present"))
             self.assertFalse(ok)
             self.assertIn("FileNotFoundError", result)
+            # Sensor presets are in original (not cropped) X coordinates.
+            full_spatial = run_sensor("FX10", root, Path(tmp)/"fullspatial",
+                                      **{k:v for k,v in opts.items() if k not in ("x_range","y_range")})
+            full_header = full_spatial[0].read_text()
+            self.assertIn("samples = 8", full_header)
+            self.assertIn("lines = 5", full_header)
+            with patch.dict(SENSOR_PROFILES["FX10"], {"split_three": (3,5)}):
+                preset = run_sensor("FX10", root, Path(tmp)/"preset",
+                                    split_three=True, **opts)
+                parts = [np.fromfile(p.with_suffix(".dat"),dtype="<i2").reshape(3,w,10)
+                         for p,w in zip(preset,[2,2,1])]
+                np.testing.assert_array_equal(np.concatenate(parts,axis=1), expected)
+                self.assertIn("Xrange: [2 3]",preset[0].read_text())
+                self.assertIn("Xrange: [6 6]",preset[2].read_text())
+            with self.assertRaisesRegex(ValueError,"manual split_points"):
+                run_sensor("FX10", root, Path(tmp)/"conflict", split_three=True,
+                           split_points=[2], **opts)
+
             # Missing white response, missing sample dark, and both missing:
             # raw DN is exported exactly (no gain scaling, smoothing or clipping).
             raw_expected = np.stack([(d + (np.arange(8)[None,:]+j)%10).T[1:6,1:11]
@@ -217,6 +235,10 @@ class PipelineTests(unittest.TestCase):
     def test_fixed_wavelength_ranges(self):
         for sensor, limits in (("FX10", (525, 970)), ("FX17", (1000, 1150))):
             self.assertEqual(SENSOR_PROFILES[sensor]["wavelength_range"], limits)
+            self.assertEqual(SENSOR_PROFILES[sensor]["x_range"], (1,float("inf")))
+            self.assertEqual(SENSOR_PROFILES[sensor]["y_range"], (1,float("inf")))
+            self.assertEqual(SENSOR_PROFILES[sensor]["split_three"],
+                             (350,750) if sensor == "FX10" else (200,420))
             wl, _ = read_calibration(sensor_calibration(sensor))
             keep = wl[(wl >= limits[0]) & (wl <= limits[1])]
             self.assertGreater(len(keep), 11)
@@ -246,6 +268,7 @@ class PipelineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 
 
 
