@@ -144,6 +144,10 @@ class PipelineTests(unittest.TestCase):
             np.testing.assert_array_equal(np.concatenate(parts,axis=0),expected)
             self.assertIn("Yrange: [3 4]", split[1].read_text())
             self.assertIn("lines = 2", split[1].read_text())
+            # Explicit acquisitions must not be skipped because of their names.
+            repeat_paths = run_measurement(root / "repeat_ignored",
+                                           output_dir=Path(tmp)/"explicit_repeat", **opts)
+            self.assertEqual([p.name for p in repeat_paths], ["repeat_ignored.hdr"])
             # A completed acquisition is supplied as a folder, not a batch root.
             paths_latest = run_measurement(root / "sample", output_dir=Path(tmp)/"latest", **opts)
             self.assertEqual([p.name for p in paths_latest], ["sample.hdr"])

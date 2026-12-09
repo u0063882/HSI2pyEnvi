@@ -118,7 +118,7 @@ Current sensor defaults retain the full spatial acquisition:
 
 - Match XML camera model, width, height, offsets, binning, exposure and gain;
   use closest creation time (on Windows) for sample dark references.
-  Exclude references containing Testei and measurements containing test/repeat.
+  Exclude references containing Testei; automatic batch discovery excludes measurements containing test/repeat, but explicitly supplied measurements are not excluded.
 - Bare-light captures WhiteRef_GROEN14_2018253555 and
   WhiteRef_GROEN14_2018527854, first detected stripe, first alphabetical
   compatible dark for bare-light capture. Override with `--white-refs` and

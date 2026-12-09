@@ -542,11 +542,14 @@ def _run_batch(root, output_dir, calibration, response, config, ref_path, column
     if output_dir == root:
         raise ValueError("Choose a separate output directory")
     output_dir.mkdir(parents=True, exist_ok=True)
+    # Name exclusions apply only to automatic batch discovery. Explicitly
+    # requested acquisitions (e.g. Test1 or repeat scans) must be processed.
+    exclusions = ("test", "repeat") if measurements is None else ()
     rows = match_references(root, measurements, closest=True,
-                            exclude_refs=("Testei",), exclude_measurements=("test", "repeat"))
+                            exclude_refs=("Testei",), exclude_measurements=exclusions)
     rows = [r for r in rows if r["measurement"].resolve() != output_dir]
     if not rows:
-        raise ValueError("No measurements selected")
+        raise ValueError(f"No measurements selected in {root}; requested: {measurements!r}")
     if sensor:
         for row in rows:
             model = (row["config"] or {}).get("model", "").upper()
