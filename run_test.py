@@ -1,7 +1,7 @@
 """Run an FX10/FX17 conversion directly from VS Code (F5 or Ctrl+F5)."""
 from pathlib import Path
 
-from hsi2pyenvi import sensor_profile, prepare_response, run_sensor, ReferenceUnavailable
+from hsi2pyenvi import sensor_profile, prepare_response, run_sensor, ReferenceUnavailable, calibration_for_capture, response_location, mark_response_failure
 
 
 # ============================================================
@@ -38,19 +38,21 @@ OVERWRITE_ENVI = False
 
 def main():
     sensor, _, ref_folder = sensor_profile(SENSOR)
-    response_file = ref_folder / "response.npz"
+    calibration_path, _ = calibration_for_capture(sensor, MEASUREMENT)
+    response_file = response_location(sensor, ref_folder, calibration_path)
 
     reference_failure = None
     if not response_file.is_file() or REBUILD_RESPONSE:
         try:
-            prepare_response(sensor, captures_root=REFERENCE_CAPTURES,
+            prepared = prepare_response(sensor, captures_root=REFERENCE_CAPTURES,
                              white_refs=WHITE_REFS, stripe_index=STRIPE_INDEX,
                              overwrite=REBUILD_RESPONSE)
-        except (FileNotFoundError, ReferenceUnavailable) as exc:
+            if prepared.resolve() != response_file.resolve():
+                raise ReferenceUnavailable("Bare-light and sample spectral binning do not match")
+        except (FileNotFoundError, FileExistsError, ReferenceUnavailable) as exc:
             # Do not silently reuse a stale NPZ when an intentional rebuild fails.
             reference_failure = f"Bare-light reference unavailable: {exc}"
-            ref_folder.mkdir(parents=True, exist_ok=True)
-            (ref_folder / "response.failed.txt").write_text(str(exc), encoding="utf-8")
+            mark_response_failure(sensor, ref_folder, exc, calibration_path)
     else:
         print(f"Using existing response: {response_file}")
 
@@ -72,6 +74,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
 
 

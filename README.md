@@ -14,17 +14,25 @@ python -m unittest discover -s tests -v
 
 ## Calibration
 
-Python reads the original two-column, whitespace-delimited Specim WLS
-files directly, following `matlab_src/read_FXcalibFile.m`:
+Python reads original two-column Specim WLS files directly (same calibration
+family as `matlab_src/read_FXcalibFile.m`). The WLS is selected per
+measurement or bare-light capture, using the recorded image height and
+checking against XML Height and BinningVertical. No wavelength interpolation
+or assumed averaging of bins is used. A nonmatching spectral ROI or missing
+WLS raises a clear error.
 
-- FX10: `calibrations/FX10/wlcal2b_3210322.wls`
-- FX17: `calibrations/FX17/wlcal1b.wls`
+| Vertical binning | FX10 native bands | FX17 native bands |
+| --- | ---: | ---: |
+| 1 | 448 | 224 |
+| 2 | 224 | 112 |
+| 4 | 112 | 56 |
+| 8 | 56 | 28 |
 
-The first column is wavelength in nm and the second is FWHM in nm.
-Both files contain 224 bands; row order is preserved. No CSV or MATLAB
-export is required. These exact files are selected by `SENSOR_PROFILES`.
-The calibration grid is checked against the saved bare-light response
-before converting; if it changes, regenerate the response.
+FX10 uses the serial-specific `wlcal1b_3210322.wls` through
+`wlcal8b_3210322.wls`, FX17 uses `wlcal1b.wls` through `wlcal8b.wls`.
+The first column is wavelength in nm; the second is FWHM. The exact
+native grid is compared against the corresponding saved response before
+converting. No CSV or MATLAB export is required.
 
 The raw images must be monochrome TIFF or PNG; for 16-bit PNG the sBIT
 chunk, if present, supplies the significant-bit correction. Without sBIT
@@ -40,7 +48,7 @@ line-light and matching dark captures under its `captures/` subdirectory.
 The wavelength calibration is read automatically from `calibrations/`.
 See [references/README.md](references/README.md).
 
-Prepare a reusable response once per sensor:
+Prepare a reusable response once per sensor and spectral binning mode:
 
 ```cmd
 python hsi2pyenvi.py prepare-response FX10
@@ -54,7 +62,7 @@ unambiguous WhiteRef, and conversion defaults to all spatial pixels
 with a fixed 1000–1150 nm wavelength crop. Use `--stripe-index` during preparation if necessary.
 A matching dark capture is mandatory for the new preparation command.
 
-The saved `response.npz` contains both spectral calibration and the raw
+The saved response NPZ contains both spectral calibration and the raw
 dark-subtracted divisor, exposure and gain; it is not peak normalized.
 The original captures are not read during conversion. The NPZ and the native WLS file are
 needed on the offline PC (along with the sample's own dark references).
@@ -67,11 +75,17 @@ Open `prerun.py` in VS Code and edit `SENSORS` and `REFERENCES`.
 Set the bare-light capture folder and matching dark folder(s) for each
 camera; paths may be absolute or relative to `captures_root`. If
 `dark_refs` is None, compatible darks are found by XML instead.
-The script writes `references/FX10/response.npz` and/or
-`references/FX17/response.npz`, preserving wavelength grid, raw response
-counts and XML exposure/gain. Run once before an acquisition series.
-If preparation fails, the previous NPZ is preserved but marked unavailable
-until successful preparation, so it cannot silently normalize new data.
+The script automatically selects the WLS based on the white capture and
+writes the corresponding response NPZ. Existing default-grid filenames
+remain `response.npz` (FX10 2b, FX17 1b). For other modes use
+`response_1b.npz`, `response_2b.npz`, `response_4b.npz`, or `response_8b.npz`
+as applicable. If using several binning modes, put a list of dictionaries
+in REFERENCES[sensor] (one set of bare-light/compatible dark captures per
+mode). Run before an acquisition series. Missing response for the requested
+mode causes raw-DN fallback; a response from a different grid is never reused.
+If preparation fails, the previous response for the affected mode is preserved
+but marked unavailable. If the grid cannot be identified, all mode responses
+for that sensor are marked unavailable until prepared again.
 
 ## Fail-safe conversion
 
@@ -132,7 +146,9 @@ Current sensor defaults retain the full spatial acquisition:
   exposure and linear gain, and divide the dark-subtracted sample by it.
   Clamp sample minus dark to -2 before division.
 - Invalid bare response <=0 or >=4090 becomes NaN. SG smoothing (11 bands,
-  degree 2) follows shifted endpoint polynomial windows; missing values
+  degree 2) follows shifted endpoint polynomial windows; for fewer than 11
+  selected bands, the window is reduced to the largest allowable odd length
+  (or smoothing is skipped if the degree is not supported). Missing values
   are omitted in the fit. Exact NaN behaviour still needs MATLAB comparison.
 - Write fraction of direct light, not percent. int16 scale **1e7**,
   reserved ignore value -32768, round halves away from zero, warn about
@@ -216,8 +232,18 @@ The function is synchronous and does not use a GUI.
 
 Synthetic tests cover fixed-response preparation and reuse without raw captures, sensor isolation, matching, outlier removal, numeric normalization,
 cropping, ENVI interleave/metadata, overwrite protection, quantization,
-and SG smoothing. The two actual camera WLS files are also tested. Real FX10/FX17
-acquisition data are still needed to verify numerical parity with MATLAB.
+and SG smoothing. All eight native WLS files and both sensors at 1/2/4/8 vertical
+binning are exercised in synthetic mixed-mode batch tests. Additional real
+binned acquisitions are still needed to verify parity with the MATLAB workflow.
+
+Review note: MATLAB createCorrIm currently assigns avgLineIntensity(:,i)
+after the frame loop, but checks column 1. Python implements the intended
+median/MAD rejection of per-frame means; results can differ when anomalous
+dark frames are present. The S03 sample saturation threshold is unset
+when spectralcalib is empty, as in the tested MATLAB workflow; only the
+bare-light response validity threshold is applied. Neither is changed
+by the automatic WLS selection.
+
 
 
 

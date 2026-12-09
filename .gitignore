@@ -5,11 +5,12 @@ __pycache__/
 *.hdr
 # Local precomputed response and raw acquisitions
 references/*/captures/
-references/*/response.npz
+references/*/response*.npz
 
 # Offline dependency installers
 wheels/
 *.whl
 
 # Failed response-preparation marker (local)
-references/*/response.failed.txt
+references/*/response*.failed.txt
+

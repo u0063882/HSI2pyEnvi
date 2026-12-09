@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from hsi2pyenvi import run, quantize, smooth_spectral, resolve_range, match_references, prepare_response, run_sensor, load_response, read_calibration, sensor_calibration, split_regions, SENSOR_PROFILES, run_measurement, labview_convert_measurement
+from hsi2pyenvi import run, quantize, smooth_spectral, resolve_range, match_references, prepare_response, run_sensor, load_response, read_calibration, sensor_calibration, split_regions, SENSOR_PROFILES, run_measurement, labview_convert_measurement, calibration_for_capture, response_location, mark_response_failure
 
 
 class PipelineTests(unittest.TestCase):
@@ -29,7 +29,7 @@ class PipelineTests(unittest.TestCase):
             calibration17.parent.mkdir(parents=True)
             shutil.copyfile(calibration, calibration17)
             fields = dict(Model_Name="FX10", Width=8, Height=n, OffsetX=0, OffsetY=0,
-                          BinningHorizontal=1, BinningVertical=1, Gain=1)
+                          BinningHorizontal=1, BinningVertical=2, Gain=1)
             def capture(name, exposure, frames):
                 p = root / name
                 p.mkdir()
@@ -89,7 +89,7 @@ class PipelineTests(unittest.TestCase):
             fx17_folder = ref_root / "FX17"
             shutil.copytree(ref_folder, fx17_folder, ignore=shutil.ignore_patterns("response.npz"))
             for xml in fx17_folder.rglob("*.xml"):
-                xml.write_text(xml.read_text().replace("FX10", "FX17"))
+                xml.write_text(xml.read_text().replace("FX10", "FX17").replace("BinningVertical</Name><Val>2", "BinningVertical</Name><Val>1"))
             for image in (fx17_folder / "captures" / "WhiteRef_light").glob("*.tif"):
                 with Image.open(image) as im:
                     signal = np.asarray(im).astype(np.int32)
@@ -113,7 +113,7 @@ class PipelineTests(unittest.TestCase):
             root17 = Path(tmp) / "FX17"
             shutil.copytree(root, root17)
             for xml in root17.rglob("*.xml"):
-                xml.write_text(xml.read_text().replace("FX10", "FX17"))
+                xml.write_text(xml.read_text().replace("FX10", "FX17").replace("BinningVertical</Name><Val>2", "BinningVertical</Name><Val>1"))
             out17 = Path(tmp) / "fx17_envi"
             run_sensor("FX17", root17, out17, reference_root=ref_root, calibration_root=cal_root,
                        x_range=(2,6), y_range=(2,-1), wavelength_range=(550,950),
@@ -260,6 +260,71 @@ class PipelineTests(unittest.TestCase):
             keep = wl[(wl >= limits[0]) & (wl <= limits[1])]
             self.assertGreater(len(keep), 11)
 
+    def test_all_native_binning_modes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            refs = tmp / "references"
+            for sensor, native in (("FX10",448), ("FX17",224)):
+                root = tmp / sensor
+                root.mkdir()
+                by_binning = {}
+                for b in (1,2,4,8):
+                    n = native // b
+                    def capture(name, exposure, image, frames=3):
+                        folder = root / name
+                        folder.mkdir()
+                        fields = dict(Model_Name=sensor, Width=8, Height=n, OffsetX=0,
+                                      OffsetY=0, BinningHorizontal=1, BinningVertical=b,
+                                      ExposureTime=exposure, Gain=1)
+                        xml = "<Cluster><Name>CameraParameters</Name>" + "".join(
+                            f"<String><Name>{k}</Name><Val>{v}</Val></String>"
+                            for k,v in fields.items()) + "</Cluster>"
+                        (folder / (name+".xml")).write_text(xml)
+                        for i in range(frames):
+                            Image.fromarray(image.astype(np.uint16)).save(folder/f"frame{i}.tif")
+                        return folder
+                    d = np.full((n,8),100)
+                    w = d.copy()
+                    w[:,2:5] += 2000
+                    capture(f"DarkRef_b{b}_sample",2,d)
+                    capture(f"DarkRef_b{b}_white",1,d)
+                    white = capture(f"WhiteRef_b{b}",1,w)
+                    sample = capture(f"sample_b{b}",2,d+1)
+                    path, (wl, fwhm) = calibration_for_capture(sensor, sample)
+                    self.assertEqual(len(wl),n)
+                    count = np.count_nonzero((wl>=SENSOR_PROFILES[sensor]["wavelength_range"][0]) &
+                                             (wl<=SENSOR_PROFILES[sensor]["wavelength_range"][1]))
+                    response = prepare_response(sensor,reference_root=refs,captures_root=root,
+                                                white_refs=[white.name])
+                    self.assertEqual(response, response_location(sensor, refs/sensor, path))
+                    by_binning[b] = (sample, count, path, response)
+                # Mixed spectral modes in one batch use independent WLS and NPZ files.
+                output = tmp / f"output_{sensor}"
+                paths = run_sensor(sensor,root,output,reference_root=refs,split_points=[])
+                self.assertEqual(len(paths),4)
+                for b,(sample,count,path,response) in by_binning.items():
+                    h = output/(sample.name+".hdr")
+                    self.assertIn(f"bands = {count}",h.read_text())
+                    self.assertIn(str(path), h.read_text())
+                    self.assertIn(f"native_spectral_bands: {native//b}",h.read_text())
+                    np.testing.assert_array_equal(np.fromfile(h.with_suffix(".dat"),dtype="<i2"),2500)
+                # A missing/failed response at one grid cannot affect another grid.
+                sample, count, path, response = by_binning[8]
+                mark_response_failure(sensor, refs/sensor, "test marker", path)
+                fallback = run_measurement(sample,sensor,tmp/f"fallback_{sensor}",
+                                           reference_root=refs,split_points=[])
+                self.assertIn("normalization_status: raw_dn",fallback[0].read_text())
+                np.testing.assert_array_equal(np.fromfile(fallback[0].with_suffix(".dat"),dtype="<f4"),101)
+                other = by_binning[1][0]
+                valid = run_measurement(other,sensor,tmp/f"valid_{sensor}",
+                                        reference_root=refs,split_points=[])
+                self.assertIn("normalization_status: transmittance",valid[0].read_text())
+                xml = sample/(sample.name+".xml")
+                xml.write_text(xml.read_text().replace("BinningVertical</Name><Val>8",
+                                                      "BinningVertical</Name><Val>4"))
+                with self.assertRaisesRegex(ValueError,"Check spectral binning"):
+                    calibration_for_capture(sensor,sample)
+
     def test_native_camera_calibrations(self):
         for sensor, expected in (("FX10", 398.75), ("FX17", 936.36)):
             wl, fwhm = read_calibration(sensor_calibration(sensor))
@@ -285,6 +350,7 @@ class PipelineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 
 
 
