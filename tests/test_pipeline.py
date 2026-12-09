@@ -75,7 +75,7 @@ class PipelineTests(unittest.TestCase):
             external_reference_root = Path(tmp) / "external_responses"
             external = prepare_response("FX10", reference_root=external_reference_root,
                                         calibration_root=cal_root, captures_root=captures,
-                                        white_refs=("WhiteRef_light",))
+                                        white_refs=("WhiteRef_light",), dark_refs=("DarkRef_light",))
             self.assertTrue(external.is_file())
             self.assertEqual(Path(load_response("FX10", external)[3]),
                              captures / "WhiteRef_light")
@@ -155,6 +155,52 @@ class PipelineTests(unittest.TestCase):
             ok, result = labview_convert_measurement(str(root/"not_present"))
             self.assertFalse(ok)
             self.assertIn("FileNotFoundError", result)
+            # Missing white response, missing sample dark, and both missing:
+            # raw DN is exported exactly (no gain scaling, smoothing or clipping).
+            raw_expected = np.stack([(d + (np.arange(8)[None,:]+j)%10).T[1:6,1:11]
+                                     for j in range(1,4)])
+            missing_ref_root = Path(tmp)/"no_response"
+            messages = []
+            missing = run_sensor("FX10", root, Path(tmp)/"missingwhite",
+                                 **(opts | {"reference_root": missing_ref_root}),
+                                 messages=messages)
+            self.assertIn("WARNING:", messages[0])
+            self.assertIn("Bare-light reference unavailable", messages[0])
+            self.assertIn("data type = 4", missing[0].read_text())
+            self.assertIn("normalization_status: raw_dn", missing[0].read_text())
+            self.assertIn("reflectance scale factor = 1", missing[0].read_text())
+            np.testing.assert_array_equal(
+                np.fromfile(missing[0].with_suffix(".dat"), dtype="<f4").reshape(3,5,10), raw_expected)
+            marker = ref_folder/"response.failed.txt"
+            marker.write_text("missing white capture")
+            msgs = []
+            stale = run_sensor("FX10", root, Path(tmp)/"stale", **opts, messages=msgs)
+            self.assertIn("preparation failed", msgs[0])
+            marker.unlink()
+            dark = root/"DarkRef_sample"
+            temporary_dark = Path(tmp)/"saved_dark"
+            shutil.move(dark, temporary_dark)
+            try:
+                for label, rr in (("missingdark",ref_root),("missingboth",missing_ref_root)):
+                    msgs = []
+                    pieces = run_sensor("FX10", root, Path(tmp)/label,
+                                        **(opts | {"reference_root":rr}),
+                                        split_points=[2], messages=msgs)
+                    self.assertIn("No compatible sample dark reference",msgs[0])
+                    if label == "missingboth":
+                        self.assertIn("Bare-light reference unavailable", msgs[0])
+                    parts = [np.fromfile(p.with_suffix(".dat"),dtype="<f4").reshape(3,w,10)
+                             for p,w in zip(pieces,[2,3])]
+                    np.testing.assert_array_equal(np.concatenate(parts,axis=1),raw_expected)
+                with patch("hsi2pyenvi.run_sensor", wraps=lambda *args, **kw: run_sensor(
+                        *args, **(kw | opts))) as mocked:
+                    ok, message = labview_convert_measurement(str(root/"sample"),
+                                                             output_dir=str(Path(tmp)/"lvraw"))
+                    self.assertTrue(ok)
+                    self.assertIn("WARNING:",message)
+                    self.assertIn("sample.hdr",message)
+            finally:
+                shutil.move(temporary_dark,dark)
             calibration.write_text("".join(f"{w+1} 5\n" for w in wavelengths))
             with self.assertRaisesRegex(ValueError, "grid differs"):
                 run_sensor("FX10", root, out2, reference_root=ref_root,
@@ -200,6 +246,7 @@ class PipelineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

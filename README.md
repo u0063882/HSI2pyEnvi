@@ -61,6 +61,34 @@ needed on the offline PC (along with the sample's own dark references).
 Raw reference captures and generated NPZ files are local and not tracked
 in Git by default; the native WLS files are already in the repository.
 
+## Prerun before experiments
+
+Open `prerun.py` in VS Code and edit `SENSORS` and `REFERENCES`.
+Set the bare-light capture folder and matching dark folder(s) for each
+camera; paths may be absolute or relative to `captures_root`. If
+`dark_refs` is None, compatible darks are found by XML instead.
+The script writes `references/FX10/response.npz` and/or
+`references/FX17/response.npz`, preserving wavelength grid, raw response
+counts and XML exposure/gain. Run once before an acquisition series.
+If preparation fails, the previous NPZ is preserved but marked unavailable
+until successful preparation, so it cannot silently normalize new data.
+
+## Fail-safe conversion
+
+If the bare-light response is absent/unavailable or no compatible sample
+dark is available, conversion still generates ENVI files using white=1
+and dark=0. Spatial/wavelength crops and optional splits are preserved.
+The fallback data are raw decoded DN, stored as float32 (ENVI data type 4)
+with scale factor 1, no clipping or Savitzky–Golay smoothing. This preserves
+the full unsigned 16-bit DN range exactly. Headers explicitly record
+`normalization_status: raw_dn`, `data_units: DN` and the warning reason.
+The LabVIEW Boolean is True when the files are successfully generated;
+the returned string begins with WARNING and then lists the output paths.
+Show this warning even when the Boolean is True. False still indicates
+a genuine failed export (e.g. invalid sample XML or write error).
+Calibration mismatches and wrong-sensor response files are errors rather
+than silently using a misleading calibration.
+
 ## Run from VS Code
 
 Open `run_test.py` and change the settings at the top:
@@ -112,7 +140,7 @@ FX10 defaults match S03 (FX17 spatial defaults remain provisional):
   FWHM metadata plus processing provenance. The original MATLAB export
   interleave and full description format are not yet verified.
 - Existing files are protected; use `--overwrite` intentionally.
-  An invalid measurement/missing dark stops the batch with a useful error.
+  An invalid measurement stops the batch with a useful error; missing references trigger DN fallback.
 - On Linux creation times are approximated by birthtime where available,
   otherwise ctime; production target is Windows.
 
@@ -150,8 +178,8 @@ labview_convert_measurement(measurement_folder, sensor="", output_dir="",
 Only the first argument is required. The sensor is inferred from XML
 Model_Name (FX10/FX17), and the default output is a sibling ENVI folder.
 Dark reference matching uses the measurement parent, including the
-measurement's own nested DarkRef folders. The precomputed sensor response
-must already exist. The function processes only this acquisition, returns
+measurement's own nested DarkRef folders. A missing precomputed sensor response
+triggers DN fallback. The function processes only this acquisition, returns
 (Boolean, newline-separated HDR paths or error string), and does not overwrite
 existing files. The batch function below remains available.
 
@@ -176,7 +204,8 @@ Use Open Python Session (3.10), then Python Node with module path
 5. split_axis (String, optional; X by default or Y)
 
 Return type cluster in order Boolean, String. On success the string
-contains absolute ENVI header paths separated by newlines. On failure
+contains absolute ENVI header paths separated by newlines, preceded by any
+raw-DN fallback warnings. On failure
 it contains the exception type and message. Use a distinct output folder.
 The function is synchronous and does not use a GUI.
 
@@ -186,6 +215,7 @@ Synthetic tests cover fixed-response preparation and reuse without raw captures,
 cropping, ENVI interleave/metadata, overwrite protection, quantization,
 and SG smoothing. The two actual camera WLS files are also tested. Real FX10/FX17
 acquisition data are still needed to verify numerical parity with MATLAB.
+
 
 
 

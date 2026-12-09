@@ -174,10 +174,14 @@ def offset_mode(files):
     return files[0].suffix.lower() != ".png" and np.min(read_frame(files[0])) > 32768
 
 
+class ReferenceUnavailable(ValueError):
+    """A required reference is missing or has no usable frames."""
+
+
 def dark_image(folder):
     files = file_list(folder)[1:]  # MATLAB discards first reference frame
     if not files:
-        raise ValueError(f"Need at least two dark frames: {folder}")
+        raise ReferenceUnavailable(f"Need at least two dark frames: {folder}")
     offset = offset_mode(files)
     # MATLAB isoutlier: median +/- 3 scaled MAD of per-frame mean.
     means = np.array([read_frame(p, offset).mean() for p in files])
@@ -185,7 +189,7 @@ def dark_image(folder):
     mad = 1.482602218505602 * np.median(np.abs(means - median))
     keep = np.abs(means - median) <= 3 * mad
     if not np.any(keep):
-        raise ValueError(f"No dark frames retained: {folder}")
+        raise ReferenceUnavailable(f"No dark frames retained: {folder}")
     if not np.all(keep):
         warnings.warn(f"Removed {np.sum(~keep)} dark outliers from {folder}")
     acc = None
@@ -217,20 +221,33 @@ def scale(sample, reference):
             sample["Gain"] / reference["Gain"])
 
 
-def bare_response(root, white_refs, wl, index=1, min_peak=200, half_width=1, require_dark=False):
+def bare_response(root, white_refs, wl, index=1, min_peak=200, half_width=1, require_dark=False, dark_refs=None):
     rows = match_references(root, white_refs, closest=False, exclude_refs=("WhiteRef",))
+    if dark_refs is not None:
+        overrides = [Path(p) if Path(p).is_absolute() else Path(root) / p for p in dark_refs]
+        if len(overrides) == 1:
+            overrides *= len(rows)
+        if len(overrides) != len(rows):
+            raise ValueError("Supply one dark reference or one per white capture")
+        for row, dark_path in zip(rows, overrides):
+            if not dark_path.is_dir():
+                raise FileNotFoundError(f"Bare-light dark reference not found: {dark_path}")
+            dc = read_config(dark_path)
+            if row["config"] is None or any(row["config"][k] != dc[k] for k in ("model", *FIELDS)):
+                raise ReferenceUnavailable(f"Bare-light dark settings do not match {row['measurement']}: {dark_path}")
+            row["dark"] = [dark_path]
     next_index = 1
     for row in rows:
         folder, config = row["measurement"], row["config"]
         if config is None:
-            raise ValueError(f"Invalid white reference XML: {folder}")
+            raise ReferenceUnavailable(f"Missing or invalid white reference XML: {folder}")
         dark = 0
         if row["dark"]:
             d = row["dark"][0]
             dark = dark_image(d) * scale(config, read_config(d))
         else:
             if require_dark:
-                raise ValueError(f"No compatible dark for bare light {folder}")
+                raise ReferenceUnavailable(f"No compatible dark for bare light {folder}")
             warnings.warn(f"No compatible dark for bare light {folder}; using uncorrected counts")
         files = file_list(folder)
         offset = offset_mode(files)
@@ -264,13 +281,13 @@ def bare_response(root, white_refs, wl, index=1, min_peak=200, half_width=1, req
             if index == next_index:
                 raise ValueError("Select an individual stripe, not the peak-normalized mean index")
             next_index += 1
-    raise ValueError(f"Bare-light stripe index {index} not found")
+    raise ReferenceUnavailable(f"Bare-light stripe index {index} not found")
 
 
 def validate_response(spectrum):
     spectrum = np.asarray(spectrum, dtype=float)
     if not np.any(np.isfinite(spectrum) & (spectrum > 0)):
-        raise ValueError("Bare-light spectrum has no positive finite peak")
+        raise ReferenceUnavailable("Bare-light spectrum has no positive finite peak")
     return np.where(np.isfinite(spectrum) & (spectrum > 0) & (spectrum < 4090), spectrum, np.nan)
 
 
@@ -361,27 +378,54 @@ def split_regions(split_points, axis, nx, ny):
 def process_measurement(row, output_dir, calibration, response, ref_config, ref_path,
                         stripe_column, x_range, y_range, wavelength_range, datatype,
                         apply_savgol, frame_len, degree, overwrite=False, calibration_file="", response_file=None,
-                        split_points=None, split_axis="X"):
+                        split_points=None, split_axis="X", reference_failure=None, messages=None):
     folder, config = row["measurement"], row["config"]
-    if config is None or not row["dark"]:
-        raise ValueError(f"No valid matched dark for {folder}")
+    if config is None:
+        raise ValueError(f"No valid acquisition XML for {folder}")
     wl, fwhm = calibration
     bands = np.flatnonzero((wl >= wavelength_range[0]) & (wl <= wavelength_range[1]))
     if not len(bands):
         raise ValueError("Wavelength range selects no bands")
     if not np.all(np.diff(bands) == 1):
         raise ValueError("Wavelength selection is not contiguous")
-    dark_path = row["dark"][0]
-    dark_config = read_config(dark_path)
-    dark = dark_image(dark_path) * scale(config, dark_config)
-    if dark.shape[1] != len(wl):
-        raise ValueError("Dark frame/calibration band mismatch")
+    reasons = [reference_failure] if reference_failure else []
+    if response is None and not reasons:
+        reasons.append("Missing bare-light response")
+    elif response is not None and not np.any(np.isfinite(response[bands])):
+        reasons.append("No usable bare-light response within the selected wavelength range")
+    dark_path = row["dark"][0] if row["dark"] else None
+    dark_config = None
+    dark = None
+    if dark_path is None:
+        reasons.append("No compatible sample dark reference")
+    elif not reasons:
+        try:
+            dark_config = read_config(dark_path)
+            dark = dark_image(dark_path) * scale(config, dark_config)
+        except (FileNotFoundError, ReferenceUnavailable) as exc:
+            reasons.append(f"Sample dark unavailable: {exc}")
     files = file_list(folder)
     ys = resolve_range(y_range, len(files))
     files = files[ys]
-    xs = resolve_range(x_range, dark.shape[0])
     offset = offset_mode(files)
-    divisor = response[bands] * scale(config, ref_config)
+    shape = read_frame(files[0], offset).shape
+    if shape[1] != len(wl):
+        raise ValueError("Sample frame/calibration band mismatch")
+    raw_dn = bool(reasons)
+    if raw_dn:
+        warning = f"WARNING: {folder.name}: {'; '.join(reasons)}. Exported raw DN (white=1, dark=0)."
+        if messages is not None:
+            messages.append(warning)
+        warnings.warn(warning)
+        # float32 represents all native uint16 DN values exactly, unlike signed int16.
+        # Do not normalize, clip or smooth fallback data.
+        datatype, apply_savgol = "single", False
+        divisor, dark = 1, None
+    else:
+        if dark.shape != shape:
+            raise ValueError("Sample/dark shape mismatch")
+        divisor = response[bands] * scale(config, ref_config)
+    xs = resolve_range(x_range, shape[0])
     factor = 1e7 if datatype == "int16" else 1
     regions = split_regions(split_points, split_axis, xs.stop-xs.start, len(files))
     outputs = []
@@ -392,21 +436,26 @@ def process_measurement(row, output_dir, calibration, response, ref_config, ref_
         if not overwrite and (hdr.exists() or dat.exists()):
             raise FileExistsError(f"Output already exists: {out}")
         outputs.append((hdr, dat, px, py))
-    metadata = {"path": str(folder), "pathD": str(dark_path), "pathW": "",
+    metadata = {"path": str(folder), "pathD": str(dark_path) if not raw_dn else "", "pathW": "",
                 "exp": config["ExposureTime"], "gain": config["Gain"],
-                "expD": dark_config["ExposureTime"], "gainD": dark_config["Gain"],
+                "expD": dark_config["ExposureTime"] if not raw_dn else "",
+                "gainD": dark_config["Gain"] if not raw_dn else "",
                 "expW": config["ExposureTime"], "expDW": config["ExposureTime"],
                 "gainW": config["Gain"], "gainDW": config["Gain"], "pathDW": "",
-                "DIC": 1, "WIC": 0, "autoref": 0, "saturationcorrection": 1,
+                "DIC": int(not raw_dn), "WIC": 0, "autoref": 0, "saturationcorrection": int(not raw_dn),
                 "Xres": 1, "Yres": 1, "Lres": 1, "calibrationfile": str(calibration_file),
                 "Xrange": f"[{xs.start+1} {xs.stop}]", "Yrange": f"[{ys.start+1} {ys.stop}]",
                 "Lrange": f"[{bands[0]+1} {bands[-1]+1}]",
-                "bare_light": str(ref_path), "bare_light_column": stripe_column,
-                "responseScale": scale(config, ref_config),
+                "bare_light": str(ref_path) if not raw_dn else "", "bare_light_column": stripe_column if not raw_dn else "",
+                "responseScale": scale(config, ref_config) if not raw_dn else 1,
+                "normalization_status": "raw_dn" if raw_dn else "transmittance",
+                "data_units": "DN" if raw_dn else "fraction",
                 "reflectance_scale_factor": factor,
                 "data_ignore_value": -32768 if datatype == "int16" else "NaN",
                 "applySavgol": apply_savgol, "FrameLen": frame_len, "Degree": degree}
-    if response_file is not None:
+    if raw_dn:
+        metadata.update(reference_warning="; ".join(reasons), white=1, dark=0)
+    elif response_file is not None:
         metadata["response_file"] = str(response_file)
     clipped = 0
     with tempfile.TemporaryDirectory(dir=output_dir) as tmp:
@@ -416,11 +465,14 @@ def process_measurement(row, output_dir, calibration, response, ref_config, ref_
             streams = [stack.enter_context(open(dat, "wb")) for _, dat in pairs]
             for line, file in enumerate(files):
                 frame = read_frame(file, offset)
-                if frame.shape != dark.shape:
-                    raise ValueError(f"Sample/dark shape mismatch: {file}")
-                a = np.maximum(frame[xs][:, bands] - dark[xs][:, bands], -2)
-                with np.errstate(divide="ignore", invalid="ignore"):
-                    a = a / divisor
+                if frame.shape != shape:
+                    raise ValueError(f"Inconsistent sample frame shape: {file}")
+                if raw_dn:
+                    a = frame[xs][:, bands]
+                else:
+                    a = np.maximum(frame[xs][:, bands] - dark[xs][:, bands], -2)
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        a = a / divisor
                 if apply_savgol:
                     a = smooth_spectral(a, frame_len, degree)
                 if datatype == "int16":
@@ -459,17 +511,24 @@ def run(root, output_dir, calibration_file, *, white_refs=DEFAULT_WHITE, stripe_
         datatype="int16", apply_savgol=True, frame_len=11, degree=2,
         measurements=None, overwrite=False, split_points=None, split_axis="X"):
     calibration = read_calibration(calibration_file)
-    response, config, ref_path, column = bare_response(root, white_refs, calibration[0], stripe_index)
+    reference_failure = None
+    try:
+        response, config, ref_path, column = bare_response(
+            root, white_refs, calibration[0], stripe_index, require_dark=True)
+    except (FileNotFoundError, ReferenceUnavailable) as exc:
+        response = config = ref_path = column = None
+        reference_failure = f"Bare-light reference unavailable: {exc}"
     return _run_batch(root, output_dir, calibration, response, config, ref_path, column,
                       calibration_file, x_range, y_range, wavelength_range, datatype,
                       apply_savgol, frame_len, degree, measurements, overwrite,
-                      split_points=split_points, split_axis=split_axis)
+                      split_points=split_points, split_axis=split_axis,
+                      reference_failure=reference_failure)
 
 
 def _run_batch(root, output_dir, calibration, response, config, ref_path, column,
                calibration_file, x_range, y_range, wavelength_range, datatype,
                apply_savgol, frame_len, degree, measurements, overwrite, sensor=None, response_file=None,
-               split_points=None, split_axis="X"):
+               split_points=None, split_axis="X", reference_failure=None, messages=None):
     if datatype not in ("int16", "single"):
         raise ValueError("datatype must be int16 or single")
     root, output_dir = Path(root).resolve(), Path(output_dir).resolve()
@@ -493,7 +552,8 @@ def _run_batch(root, output_dir, calibration, response, config, ref_path, column
         paths.extend(process_measurement(row, output_dir, calibration, response, config,
                                          ref_path, column, x_range, y_range, wavelength_range,
                                          datatype, apply_savgol, frame_len, degree, overwrite,
-                                         calibration_file, response_file, split_points, split_axis))
+                                         calibration_file, response_file, split_points, split_axis,
+                                         reference_failure, messages))
     return paths
 
 
@@ -506,7 +566,7 @@ def sensor_profile(sensor, reference_root=None):
 
 
 def prepare_response(sensor, *, reference_root=None, calibration_root=None,
-                     captures_root=None, white_refs=None, stripe_index=None,
+                     captures_root=None, white_refs=None, stripe_index=None, dark_refs=None,
                      overwrite=False):
     """One-time setup from fixed bare-light captures, not called by LabVIEW."""
     sensor, profile, folder = sensor_profile(sensor, reference_root)
@@ -521,15 +581,17 @@ def prepare_response(sensor, *, reference_root=None, calibration_root=None,
     if not names:
         names = tuple(sorted(p.name for p in captures.iterdir()
                              if p.is_dir() and p.name.lower().startswith("whiteref")))
+        if not names:
+            raise ReferenceUnavailable(f"No bare-light capture found in {captures}")
         if len(names) != 1:
             raise ValueError("Specify the exact white capture(s) in SENSOR_PROFILES")
     index = profile["stripe_index"] if stripe_index is None else stripe_index
     if index < 1:
         raise ValueError("Stripe index must be positive")
     response, config, ref_path, column = bare_response(
-        captures, names, calibration[0], index, require_dark=True)
+        captures, names, calibration[0], index, require_dark=True, dark_refs=dark_refs)
     if not np.any(np.isfinite(response)):
-        raise ValueError("No usable bare-light response")
+        raise ReferenceUnavailable("No usable bare-light response")
     model = config["model"].upper()
     if any(other != sensor and other in model for other in SENSOR_PROFILES):
         raise ValueError(f"Bare-light capture is not from {sensor}")
@@ -548,6 +610,7 @@ def prepare_response(sensor, *, reference_root=None, calibration_root=None,
                  capture=str(capture_path), column=column,
                  stripe_index=index, calibration_file=calibration_path.name)
         os.replace(target, output)
+    (folder / "response.failed.txt").unlink(missing_ok=True)
     print(f"Prepared {output}")
     return output
 
@@ -567,7 +630,7 @@ def load_response(sensor, path):
             raise ValueError(f"Invalid wavelength calibration: {path}")
         response = validate_response(response)
         if not np.any(np.isfinite(response)):
-            raise ValueError(f"No usable response: {path}")
+            raise ReferenceUnavailable(f"No usable response: {path}")
         config = {"ExposureTime": float(data["exposure"]), "Gain": float(data["gain"])}
         if not all(np.isfinite(v) and v > 0 for v in config.values()):
             raise ValueError(f"Invalid exposure/gain: {path}")
@@ -578,20 +641,31 @@ def run_sensor(sensor, root, output_dir, *, reference_root=None, calibration_roo
                x_range=None,
                y_range=None, wavelength_range=None, datatype="int16",
                apply_savgol=True, frame_len=11, degree=2, measurements=None,
-               overwrite=False, split_points=None, split_axis="X"):
+               overwrite=False, split_points=None, split_axis="X",
+               reference_failure=None, messages=None):
     sensor, profile, folder = sensor_profile(sensor, reference_root)
     path = folder / "response.npz"
-    saved_calibration, response, config, ref_path, column = load_response(sensor, path)
     calibration_path = sensor_calibration(sensor, calibration_root)
     calibration = read_calibration(calibration_path)
-    if not all(np.array_equal(saved, native) for saved, native in zip(saved_calibration, calibration)):
-        raise ValueError(f"Response wavelength/FWHM grid differs from {calibration_path}; "
-                         "prepare-response again with --overwrite")
-    return _run_batch(root, output_dir, calibration, response, config, folder / ref_path, column,
+    response = config = ref_path = column = None
+    failure_marker = folder / "response.failed.txt"
+    if reference_failure is None and failure_marker.is_file():
+        reference_failure = f"Bare-light preparation failed: {failure_marker.read_text(encoding='utf-8').strip()}"
+    if reference_failure is None:
+        try:
+            saved_calibration, response, config, ref_path, column = load_response(sensor, path)
+        except (FileNotFoundError, ReferenceUnavailable) as exc:
+            reference_failure = f"Bare-light reference unavailable: {exc}"
+        else:
+            if not all(np.array_equal(saved, native) for saved, native in zip(saved_calibration, calibration)):
+                raise ValueError(f"Response wavelength/FWHM grid differs from {calibration_path}; "
+                                 "prepare-response again with --overwrite")
+    return _run_batch(root, output_dir, calibration, response, config, folder / ref_path if ref_path is not None else None, column,
                       calibration_path, profile["x_range"] if x_range is None else x_range,
                       profile["y_range"] if y_range is None else y_range,
                       profile["wavelength_range"] if wavelength_range is None else wavelength_range,
-                      datatype, apply_savgol, frame_len, degree, measurements, overwrite, sensor, path, split_points, split_axis)
+                      datatype, apply_savgol, frame_len, degree, measurements, overwrite, sensor, path, split_points, split_axis,
+                      reference_failure, messages)
 
 
 def run_measurement(measurement_folder, sensor=None, output_dir=None, **options):
@@ -617,9 +691,10 @@ def labview_convert_measurement(measurement_folder, sensor="", output_dir="",
                                 split_points=None, split_axis="X"):
     """Convert the latest acquisition; return success and newline-separated HDR paths."""
     try:
+        messages = []
         paths = run_measurement(measurement_folder, sensor, output_dir,
-                                split_points=split_points, split_axis=split_axis)
-        return True, "\n".join(str(p) for p in paths)
+                                split_points=split_points, split_axis=split_axis, messages=messages)
+        return True, "\n".join(messages + [str(p) for p in paths])
     except Exception as exc:
         return False, f"{type(exc).__name__}: {exc}"
 
@@ -627,8 +702,10 @@ def labview_convert_measurement(measurement_folder, sensor="", output_dir="",
 def labview_run(sensor, root, output_dir, split_points=None, split_axis="X"):
     """Three strings and optional 1D cut array/axis -> Boolean, String."""
     try:
-        paths = run_sensor(sensor, root, output_dir, split_points=split_points, split_axis=split_axis)
-        return True, "\n".join(str(p) for p in paths)
+        messages = []
+        paths = run_sensor(sensor, root, output_dir, split_points=split_points,
+                           split_axis=split_axis, messages=messages)
+        return True, "\n".join(messages + [str(p) for p in paths])
     except Exception as exc:
         return False, f"{type(exc).__name__}: {exc}"
 
@@ -640,6 +717,7 @@ def main():
     prep.add_argument("sensor", type=str.upper, choices=tuple(SENSOR_PROFILES))
     prep.add_argument("--captures-root", help="Original folder containing bare-light and dark captures")
     prep.add_argument("--white-refs", nargs="+")
+    prep.add_argument("--dark-refs", nargs="+", help="Explicit matching dark folder(s)")
     prep.add_argument("--stripe-index", type=int)
     prep.add_argument("--overwrite", action="store_true")
     convert = sub.add_parser("convert", help="Convert measurements using a fixed sensor response")
@@ -668,6 +746,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
 
 

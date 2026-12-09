@@ -1,7 +1,7 @@
 """Run an FX10/FX17 conversion directly from VS Code (F5 or Ctrl+F5)."""
 from pathlib import Path
 
-from hsi2pyenvi import sensor_profile, prepare_response, run_sensor
+from hsi2pyenvi import sensor_profile, prepare_response, run_sensor, ReferenceUnavailable
 
 
 # ============================================================
@@ -42,13 +42,21 @@ def main():
     sensor, _, ref_folder = sensor_profile(SENSOR)
     response_file = ref_folder / "response.npz"
 
+    reference_failure = None
     if not response_file.is_file() or REBUILD_RESPONSE:
-        prepare_response(sensor, captures_root=REFERENCE_CAPTURES,
-                         white_refs=WHITE_REFS, stripe_index=STRIPE_INDEX,
-                         overwrite=REBUILD_RESPONSE)
+        try:
+            prepare_response(sensor, captures_root=REFERENCE_CAPTURES,
+                             white_refs=WHITE_REFS, stripe_index=STRIPE_INDEX,
+                             overwrite=REBUILD_RESPONSE)
+        except (FileNotFoundError, ReferenceUnavailable) as exc:
+            # Do not silently reuse a stale NPZ when an intentional rebuild fails.
+            reference_failure = f"Bare-light reference unavailable: {exc}"
+            ref_folder.mkdir(parents=True, exist_ok=True)
+            (ref_folder / "response.failed.txt").write_text(str(exc), encoding="utf-8")
     else:
         print(f"Using existing response: {response_file}")
 
+    messages = []
     paths = run_sensor(
         sensor, MEASUREMENT.parent, OUTPUT_DIR,
         measurements=[MEASUREMENT.name],
@@ -57,12 +65,14 @@ def main():
         datatype=DATATYPE, apply_savgol=APPLY_SAVGOL,
         frame_len=FRAME_LEN, degree=DEGREE,
         overwrite=OVERWRITE_ENVI, split_points=SPLIT_POINTS, split_axis=SPLIT_AXIS,
+        reference_failure=reference_failure, messages=messages,
     )
-    print("Success!")
+    print("\n".join(messages) if messages else "Success!")
     for path in paths:
         print(path)
 
 
 if __name__ == "__main__":
     main()
+
 
