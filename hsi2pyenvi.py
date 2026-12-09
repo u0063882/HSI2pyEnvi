@@ -1,0 +1,434 @@
+"""Non-interactive FX10 transmission pipeline based on MATLAB S03."""
+from pathlib import Path
+import argparse
+import csv
+import math
+import os
+import struct
+import tempfile
+import warnings
+import xml.etree.ElementTree as ET
+
+import numpy as np
+from PIL import Image
+from scipy.signal import find_peaks, savgol_filter
+
+FIELDS = ("Width", "Height", "OffsetX", "OffsetY", "BinningHorizontal",
+          "BinningVertical", "ExposureTime", "Gain")
+DEFAULT_WHITE = ("WhiteRef_GROEN14_2018253555", "WhiteRef_GROEN14_2018527854")
+
+
+def read_config(folder):
+    folder = Path(folder)
+    xml = folder / (folder.name + ".xml")
+    if not xml.is_file():
+        entries = sorted(p for p in folder.iterdir() if p.suffix.lower() == ".xml" and p.is_file())
+        if len(entries) == 1:
+            xml = entries[0]
+        else:
+            xml = folder.parent / (folder.name + ".xml")
+    if not xml.is_file():
+        raise FileNotFoundError(f"No unambiguous XML for {folder}")
+    for cluster in ET.parse(xml).iter("Cluster"):
+        if (cluster.findtext("Name") or "").strip().lower() == "cameraparameters":
+            settings = {}
+            for node in cluster:
+                name, value = node.findtext("Name"), node.findtext("Val")
+                if name is not None and value is not None:
+                    settings[name.strip()] = value.strip()
+            model = settings["Model_Name"].casefold()
+            values = tuple(float(settings[k]) for k in FIELDS)
+            if not model or not all(math.isfinite(v) for v in values) or min(values[-2:]) <= 0:
+                raise ValueError(f"Invalid settings: {xml}")
+            stat = xml.stat()
+            # Windows st_ctime is creation time in Python 3.10.
+            created = getattr(stat, "st_birthtime", stat.st_ctime)
+            return dict(zip(FIELDS, values)) | {"model": model, "created": created, "xml": str(xml)}
+    raise ValueError(f"No CameraParameters cluster: {xml}")
+
+
+def is_ref(p):
+    return p.name.lower().startswith(("darkref", "whiteref"))
+
+
+def match_references(root, measurements=None, closest=True, exclude_refs=(),
+                     exclude_measurements=()):
+    root = Path(root)
+    children = sorted(p for p in root.iterdir() if p.is_dir())
+    samples = ([root / n for n in measurements] if measurements is not None else
+               [p for p in children if not is_ref(p) and p.name.lower() != "envi"])
+    def excluded(p, patterns):
+        return any(s.strip().casefold() in p.name.casefold() for s in patterns if s.strip())
+    refs = [(p, None) for p in children if is_ref(p) and p not in samples]
+    for p in samples:
+        refs.extend((q, p) for q in sorted(p.iterdir()) if q.is_dir() and is_ref(q) and q not in samples)
+    def safe_config(p):
+        try:
+            return read_config(p)
+        except (OSError, ValueError, KeyError, ET.ParseError) as exc:
+            warnings.warn(f"{p}: {exc}")
+            return None
+    configs = [(p, owner, safe_config(p)) for p, owner in refs
+               if not excluded(p, exclude_refs) and
+               (owner is None or not excluded(owner, exclude_measurements))]
+    rows = []
+    for p in samples:
+        if excluded(p, exclude_measurements):
+            continue
+        config = safe_config(p)
+        candidates = [] if config is None else [
+            (q, c) for q, owner, c in configs if c is not None and
+            (owner is None or owner == p) and
+            all(config[k] == c[k] for k in ("model", *FIELDS))]
+        def choose(prefix):
+            matches = sorted((q, c) for q, c in candidates if q.name.lower().startswith(prefix))
+            if closest and matches:
+                matches = [min(matches, key=lambda item: abs(item[1]["created"] - config["created"]))]
+            return [q for q, _ in matches]
+        rows.append({"measurement": p, "dark": choose("darkref"),
+                     "white": choose("whiteref"), "config": config})
+    return rows
+
+
+def file_list(folder):
+    folder = Path(folder)
+    for ext in (".png", ".tiff", ".tif"):
+        files = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ext]
+        if files:
+            def key(p):
+                digits = "".join(c for c in p.name if c.isascii() and c.isdigit())
+                return (int(digits) if digits else math.inf, p.name)
+            return sorted(files, key=key)
+    raise FileNotFoundError(f"No PNG/TIFF frames in {folder}")
+
+
+def resolve_range(bounds, n):
+    a, b = bounds
+    if b == math.inf:
+        b = n
+    elif b < 0:
+        b = n + b
+    a, b = int(math.floor(a + .5)), int(math.floor(b + .5))
+    if not 1 <= a <= n or b < a:
+        raise ValueError(f"Invalid range {bounds} for axis length {n}")
+    if b > n:
+        warnings.warn(f"Range {bounds} clipped to {n}")
+    return slice(a - 1, min(b, n))
+
+
+def png_shift(path):
+    # MATLAB uses imfinfo.SignificantBits; PNG sBIT gives original bit depth.
+    with open(path, "rb") as stream:
+        stream.read(8)
+        while True:
+            header = stream.read(8)
+            if len(header) != 8:
+                break
+            n, tag = struct.unpack(">I4s", header)
+            if tag == b"sBIT":
+                return int(stream.read(n)[0]) - 16
+            if tag in (b"IDAT", b"IEND"):
+                break
+            stream.seek(n + 4, 1)
+    return 0
+
+
+def read_frame(path, offset=False):
+    with Image.open(path) as image:
+        raw = np.asarray(image)
+    if raw.ndim != 2:
+        raise ValueError(f"Expected grayscale frame: {path}")
+    data = raw.astype(np.float64).T  # MATLAB transposes [L,X] to [X,L]
+    if path.suffix.lower() == ".png":
+        shift = png_shift(path)
+        if shift < 0:
+            data = np.floor(data / 2 ** (-shift))
+        elif shift > 0:
+            data *= 2 ** shift
+    elif offset:
+        data = np.maximum(data - 32768, 0)
+    return data
+
+
+def offset_mode(files):
+    return files[0].suffix.lower() != ".png" and np.min(read_frame(files[0])) > 32768
+
+
+def dark_image(folder):
+    files = file_list(folder)[1:]  # MATLAB discards first reference frame
+    if not files:
+        raise ValueError(f"Need at least two dark frames: {folder}")
+    offset = offset_mode(files)
+    # MATLAB isoutlier: median +/- 3 scaled MAD of per-frame mean.
+    means = np.array([read_frame(p, offset).mean() for p in files])
+    median = np.median(means)
+    mad = 1.482602218505602 * np.median(np.abs(means - median))
+    keep = np.abs(means - median) <= 3 * mad
+    if not np.any(keep):
+        raise ValueError(f"No dark frames retained: {folder}")
+    if not np.all(keep):
+        warnings.warn(f"Removed {np.sum(~keep)} dark outliers from {folder}")
+    acc = None
+    for p, ok in zip(files, keep):
+        if ok:
+            frame = read_frame(p, offset)
+            acc = frame if acc is None else acc + frame
+    return acc / keep.sum()
+
+
+def calibration_csv(path):
+    """Read explicit wavelength/FWHM CSV; no guessed WLS mapping."""
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        rows = list(csv.DictReader(f))
+    wl = np.array([float(row["wavelength_nm"]) for row in rows])
+    fwhm = np.array([float(row["fwhm_nm"]) for row in rows])
+    if not len(wl) or not np.all(np.isfinite(wl)) or not np.all(np.isfinite(fwhm)):
+        raise ValueError("Calibration must contain finite wavelength_nm and fwhm_nm")
+    return wl, fwhm
+
+
+def scale(sample, reference):
+    return (sample["ExposureTime"] / reference["ExposureTime"] *
+            sample["Gain"] / reference["Gain"])
+
+
+def bare_response(root, white_refs, wl, index=1, min_peak=200, half_width=1):
+    rows = match_references(root, white_refs, closest=False, exclude_refs=("WhiteRef",))
+    next_index = 1
+    for row in rows:
+        folder, config = row["measurement"], row["config"]
+        if config is None:
+            raise ValueError(f"Invalid white reference XML: {folder}")
+        dark = 0
+        if row["dark"]:
+            d = row["dark"][0]
+            dark = dark_image(d) * scale(config, read_config(d))
+        else:
+            warnings.warn(f"No compatible dark for bare light {folder}; using uncorrected counts")
+        files = file_list(folder)
+        offset = offset_mode(files)
+        acc = None
+        for file in files:
+            frame = read_frame(file, offset) - dark
+            acc = frame if acc is None else acc + frame
+        image_mean = acc / len(files)
+        if image_mean.shape[1] != len(wl):
+            raise ValueError(f"Calibration band count mismatch: {folder}")
+        band_max = np.nanmax(image_mean, axis=0)
+        valid = np.flatnonzero(np.isfinite(band_max))
+        if not len(valid):
+            raise ValueError(f"No finite bands: {folder}")
+        bright = valid[np.argsort(-band_max[valid], kind="stable")[:5]]
+        profile = np.nanmean(image_mean[:, bright], axis=1)
+        profile -= np.median(profile[np.isfinite(profile)])
+        detection = np.where(np.isfinite(profile), profile, -np.inf)
+        peaks, _ = find_peaks(np.r_[-np.inf, detection, -np.inf],
+                              height=min_peak, distance=2 * half_width + 1)
+        columns = peaks - 1
+        spectra = [np.nanmean(image_mean[max(0, c-half_width):c+half_width+1], axis=0)
+                   for c in columns]
+        for j, spectrum in enumerate(spectra):
+            print(f"Bare stripe {next_index+j}: {folder.name}, column {columns[j]+1}")
+            if next_index + j == index:
+                return validate_response(spectrum), config, folder, int(columns[j]+1)
+        next_index += len(spectra)
+        if len(spectra) > 1:
+            # MATLAB mean index is peak-normalized; not appropriate for raw-DN normalization.
+            if index == next_index:
+                raise ValueError("Select an individual stripe, not the peak-normalized mean index")
+            next_index += 1
+    raise ValueError(f"Bare-light stripe index {index} not found")
+
+
+def validate_response(spectrum):
+    spectrum = np.asarray(spectrum, dtype=float)
+    if not np.any(np.isfinite(spectrum) & (spectrum > 0)):
+        raise ValueError("Bare-light spectrum has no positive finite peak")
+    return np.where(np.isfinite(spectrum) & (spectrum > 0) & (spectrum < 4090), spectrum, np.nan)
+
+
+def smooth_spectral(a, frame_len=11, degree=2):
+    """Local polynomial SG. For missing values, fit only finite samples."""
+    if frame_len % 2 != 1 or not degree < frame_len <= a.shape[-1]:
+        raise ValueError("Invalid Savitzky-Golay frame length or degree")
+    if np.all(np.isfinite(a)):
+        return savgol_filter(a, frame_len, degree, axis=-1, mode="interp")
+    flat = a.reshape(-1, a.shape[-1])
+    # Fast path for fully finite spectra; local polynomial for remaining ones.
+    out = np.empty_like(flat)
+    good = np.all(np.isfinite(flat), axis=1)
+    if good.any():
+        out[good] = savgol_filter(flat[good], frame_len, degree, axis=-1, mode="interp")
+    bad = flat[~good]
+    if len(bad):
+        result = np.full_like(bad, np.nan)
+        n = a.shape[-1]
+        half = frame_len // 2
+        for i in range(n):
+            start = min(max(0, i-half), n-frame_len)
+            end = start + frame_len
+            x = np.arange(start, end) - i
+            window = bad[:, start:end]
+            finite = np.isfinite(window)
+            masks, inverse = np.unique(finite, axis=0, return_inverse=True)
+            inverse = inverse.ravel()
+            for j, mask in enumerate(masks):
+                if mask.sum() > degree:
+                    design = np.vander(x[mask], degree+1, increasing=True)
+                    weights = np.linalg.pinv(design)[0]
+                    result[inverse == j, i] = window[inverse == j][:, mask] @ weights
+        out[~good] = result
+    return out.reshape(a.shape)
+
+
+def quantize(a, factor):
+    valid = np.isfinite(a)
+    scaled = a[valid] * factor
+    rounded = np.copysign(np.floor(np.abs(scaled) + .5), scaled)
+    clipped = int(np.count_nonzero((rounded < -32767) | (rounded > 32767)))
+    out = np.full(a.shape, -32768, dtype="<i2")
+    out[valid] = np.clip(rounded, -32767, 32767).astype("<i2")
+    return out, clipped
+
+
+def header_text(samples, lines, wl, fwhm, datatype, factor, metadata):
+    def vector(values):
+        return "{" + ", ".join(format(float(v), ".12g") for v in values) + "}"
+    description = " | ".join(f"{k}: {v}" for k, v in metadata.items())
+    description = description.replace("{", "(").replace("}", ")").replace("\n", " ")
+    return "\n".join([
+        "ENVI", "description = {" + description + "}", f"samples = {samples}",
+        f"lines = {lines}", f"bands = {len(wl)}", "header offset = 0",
+        "file type = ENVI Standard", f"data type = {2 if datatype == 'int16' else 4}",
+        "interleave = bip", "byte order = 0", "wavelength units = Nanometers",
+        f"reflectance scale factor = {factor}", 
+        f"data ignore value = {'-32768' if datatype == 'int16' else 'NaN'}",
+        "wavelength = " + vector(wl), "fwhm = " + vector(fwhm), ""])
+
+
+def process_measurement(row, output_dir, calibration, response, ref_config, ref_path,
+                        stripe_column, x_range, y_range, wavelength_range, datatype,
+                        apply_savgol, frame_len, degree, overwrite=False, calibration_file=""):
+    folder, config = row["measurement"], row["config"]
+    if config is None or not row["dark"]:
+        raise ValueError(f"No valid matched dark for {folder}")
+    wl, fwhm = calibration
+    bands = np.flatnonzero((wl >= wavelength_range[0]) & (wl <= wavelength_range[1]))
+    if not len(bands):
+        raise ValueError("Wavelength range selects no bands")
+    if not np.all(np.diff(bands) == 1):
+        raise ValueError("Wavelength selection is not contiguous")
+    dark_path = row["dark"][0]
+    dark_config = read_config(dark_path)
+    dark = dark_image(dark_path) * scale(config, dark_config)
+    if dark.shape[1] != len(wl):
+        raise ValueError("Dark frame/calibration band mismatch")
+    files = file_list(folder)
+    ys = resolve_range(y_range, len(files))
+    files = files[ys]
+    xs = resolve_range(x_range, dark.shape[0])
+    offset = offset_mode(files)
+    divisor = response[bands] * scale(config, ref_config)
+    factor = 1e7 if datatype == "int16" else 1
+    out = Path(output_dir) / folder.name
+    # Preserve names containing dots.
+    hdr, dat = Path(str(out)+".hdr"), Path(str(out)+".dat")
+    if not overwrite and (hdr.exists() or dat.exists()):
+        raise FileExistsError(f"Output already exists: {out}")
+    metadata = {"path": str(folder), "pathD": str(dark_path), "pathW": "",
+                "exp": config["ExposureTime"], "gain": config["Gain"],
+                "expD": dark_config["ExposureTime"], "gainD": dark_config["Gain"],
+                "expW": config["ExposureTime"], "expDW": config["ExposureTime"],
+                "gainW": config["Gain"], "gainDW": config["Gain"], "pathDW": "",
+                "DIC": 1, "WIC": 0, "autoref": 0, "saturationcorrection": 1,
+                "Xres": 1, "Yres": 1, "Lres": 1, "calibrationfile": str(calibration_file),
+                "Xrange": f"[{xs.start+1} {xs.stop}]", "Yrange": f"[{ys.start+1} {ys.stop}]",
+                "Lrange": f"[{bands[0]+1} {bands[-1]+1}]",
+                "bare_light": str(ref_path), "bare_light_column": stripe_column,
+                "responseScale": scale(config, ref_config),
+                "reflectance_scale_factor": factor,
+                "data_ignore_value": -32768 if datatype == "int16" else "NaN",
+                "applySavgol": apply_savgol, "FrameLen": frame_len, "Degree": degree}
+    clipped = 0
+    with tempfile.TemporaryDirectory(dir=output_dir) as tmp:
+        temp_dat, temp_hdr = Path(tmp)/"cube.dat", Path(tmp)/"cube.hdr"
+        with open(temp_dat, "wb") as stream:
+            for file in files:
+                frame = read_frame(file, offset)
+                if frame.shape != dark.shape:
+                    raise ValueError(f"Sample/dark shape mismatch: {file}")
+                a = np.maximum(frame[xs][:, bands] - dark[xs][:, bands], -2)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    a = a / divisor
+                if apply_savgol:
+                    a = smooth_spectral(a, frame_len, degree)
+                if datatype == "int16":
+                    a, count = quantize(a, factor)
+                    clipped += count
+                else:
+                    a = a.astype("<f4")
+                a.tofile(stream)
+        temp_hdr.write_text(header_text(xs.stop-xs.start, len(files), wl[bands], fwhm[bands],
+                                        datatype, factor, metadata), encoding="utf-8")
+        os.replace(temp_dat, dat)
+        os.replace(temp_hdr, hdr)
+    if clipped:
+        warnings.warn(f"{folder.name}: clipped {clipped} values at scale {factor:g}")
+    print(f"Exported {hdr}")
+    return hdr
+
+
+def run(root, output_dir, calibration_file, *, white_refs=DEFAULT_WHITE, stripe_index=1,
+        x_range=(170, 600), y_range=(5, -50), wavelength_range=(525, 970),
+        datatype="int16", apply_savgol=True, frame_len=11, degree=2,
+        measurements=None, overwrite=False):
+    if datatype not in ("int16", "single"):
+        raise ValueError("datatype must be int16 or single")
+    root, output_dir = Path(root).resolve(), Path(output_dir).resolve()
+    if output_dir == root:
+        raise ValueError("Choose a separate output directory")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    calibration = calibration_csv(calibration_file)
+    rows = match_references(root, measurements, closest=True,
+                            exclude_refs=("Testei",), exclude_measurements=("test", "repeat"))
+    rows = [r for r in rows if r["measurement"].resolve() != output_dir]
+    if not rows:
+        raise ValueError("No measurements selected")
+    response, config, ref_path, column = bare_response(root, white_refs, calibration[0], stripe_index)
+    return [process_measurement(r, output_dir, calibration, response, config, ref_path, column,
+                                x_range, y_range, wavelength_range, datatype,
+                                apply_savgol, frame_len, degree, overwrite, calibration_file) for r in rows]
+
+
+def labview_run(root, output_dir, calibration_file, stripe_index=1):
+    """LabVIEW string inputs + I32 stripe; output cluster Boolean, String."""
+    try:
+        paths = run(root, output_dir, calibration_file, stripe_index=stripe_index)
+        return True, "\n".join(str(p) for p in paths)
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("root")
+    p.add_argument("output_dir")
+    p.add_argument("calibration_file")
+    p.add_argument("--white-refs", nargs="+", default=DEFAULT_WHITE)
+    p.add_argument("--stripe-index", type=int, default=1)
+    p.add_argument("--x-range", nargs=2, type=int, default=(170,600))
+    p.add_argument("--y-range", nargs=2, type=int, default=(5,-50))
+    p.add_argument("--wavelength-range", nargs=2, type=float, default=(525,970))
+    p.add_argument("--datatype", choices=("int16","single"), default="int16")
+    p.add_argument("--no-savgol", action="store_true")
+    p.add_argument("--frame-len", type=int, default=11)
+    p.add_argument("--degree", type=int, default=2)
+    p.add_argument("--measurements", nargs="+")
+    p.add_argument("--overwrite", action="store_true")
+    args = vars(p.parse_args())
+    args["apply_savgol"] = not args.pop("no_savgol")
+    run(**args)
+
+
+if __name__ == "__main__":
+    main()
