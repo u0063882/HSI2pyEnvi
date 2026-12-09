@@ -1,10 +1,11 @@
 import tempfile
+import shutil
 import unittest
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from hsi2pyenvi import run, quantize, smooth_spectral, resolve_range, match_references
+from hsi2pyenvi import run, quantize, smooth_spectral, resolve_range, match_references, prepare_response, run_sensor, load_response
 
 
 class PipelineTests(unittest.TestCase):
@@ -55,6 +56,51 @@ class PipelineTests(unittest.TestCase):
                 run(root, out, calibration, white_refs=("WhiteRef_light",),
                     x_range=(2,6), y_range=(2,-1), wavelength_range=(550,950),
                     apply_savgol=False)
+
+            # Prepare a fixed response from a separate reference folder, then
+            # remove the raw captures: runtime requires only response.npz.
+            ref_root = Path(tmp) / "references"
+            ref_folder = ref_root / "FX10"
+            captures = ref_folder / "captures"
+            captures.mkdir(parents=True)
+            shutil.copyfile(calibration, ref_folder / "calibration.csv")
+            for name in ("WhiteRef_light", "DarkRef_light"):
+                shutil.move(root / name, captures / name)
+            fixed = prepare_response("FX10", reference_root=ref_root,
+                                     white_refs=("WhiteRef_light",))
+            self.assertTrue(fixed.exists())
+            # Independently prepare an FX17 response with half the bare-light DN.
+            fx17_folder = ref_root / "FX17"
+            shutil.copytree(ref_folder, fx17_folder, ignore=shutil.ignore_patterns("response.npz"))
+            for xml in fx17_folder.rglob("*.xml"):
+                xml.write_text(xml.read_text().replace("FX10", "FX17"))
+            for image in (fx17_folder / "captures" / "WhiteRef_light").glob("*.tif"):
+                with Image.open(image) as im:
+                    signal = np.asarray(im).astype(np.int32)
+                Image.fromarray((100 + (signal-100)//2).astype(np.uint16)).save(image)
+            fx17_response = prepare_response("FX17", reference_root=ref_root)
+            self.assertTrue(fx17_response.exists())
+            shutil.rmtree(fx17_folder / "captures")
+            shutil.rmtree(captures)
+            out2 = Path(tmp) / "fixed_envi"
+            paths2 = run_sensor("FX10", root, out2, reference_root=ref_root,
+                                x_range=(2,6), y_range=(2,-1),
+                                wavelength_range=(550,950), apply_savgol=False)
+            self.assertEqual(len(paths2), 1)
+            np.testing.assert_array_equal(np.fromfile(out2 / "sample.dat", dtype="<i2"), raw)
+            with self.assertRaises(ValueError):
+                load_response("FX17", fixed)
+            with self.assertRaises(ValueError):
+                run_sensor("FX17", root, out2, reference_root=ref_root)
+            root17 = Path(tmp) / "FX17"
+            shutil.copytree(root, root17)
+            for xml in root17.rglob("*.xml"):
+                xml.write_text(xml.read_text().replace("FX10", "FX17"))
+            out17 = Path(tmp) / "fx17_envi"
+            run_sensor("FX17", root17, out17, reference_root=ref_root,
+                       x_range=(2,6), y_range=(2,-1), wavelength_range=(550,950),
+                       apply_savgol=False)
+            np.testing.assert_array_equal(np.fromfile(out17 / "sample.dat", dtype="<i2"), 5000)
 
     def test_rounding(self):
         a, n = quantize(np.array([.5,-.5,np.nan,40000,-40000]), 1)

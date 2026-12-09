@@ -1,4 +1,4 @@
-"""Non-interactive FX10 transmission pipeline based on MATLAB S03."""
+"""Non-interactive FX10/FX17 transmission pipeline based on MATLAB S03."""
 from pathlib import Path
 import argparse
 import csv
@@ -16,6 +16,23 @@ from scipy.signal import find_peaks, savgol_filter
 FIELDS = ("Width", "Height", "OffsetX", "OffsetY", "BinningHorizontal",
           "BinningVertical", "ExposureTime", "Gain")
 DEFAULT_WHITE = ("WhiteRef_GROEN14_2018253555", "WhiteRef_GROEN14_2018527854")
+
+# Fixed paths relative to this script, independent of the current directory.
+REFERENCE_ROOT = Path(__file__).resolve().parent / "references"
+SENSOR_PROFILES = {
+    "FX10": {
+        "white_refs": DEFAULT_WHITE, "stripe_index": 1,
+        "x_range": (170, 600), "y_range": (5, -50),
+        "wavelength_range": (525, 970),
+    },
+    "FX17": {
+        # Set the actual bare-light capture name(s) and validated crops here.
+        # If exactly one WhiteRef exists, it can be detected automatically.
+        "white_refs": (), "stripe_index": 1,
+        "x_range": (1, math.inf), "y_range": (1, math.inf),
+        "wavelength_range": (-math.inf, math.inf),
+    },
+}
 
 
 def read_config(folder):
@@ -192,7 +209,7 @@ def scale(sample, reference):
             sample["Gain"] / reference["Gain"])
 
 
-def bare_response(root, white_refs, wl, index=1, min_peak=200, half_width=1):
+def bare_response(root, white_refs, wl, index=1, min_peak=200, half_width=1, require_dark=False):
     rows = match_references(root, white_refs, closest=False, exclude_refs=("WhiteRef",))
     next_index = 1
     for row in rows:
@@ -204,6 +221,8 @@ def bare_response(root, white_refs, wl, index=1, min_peak=200, half_width=1):
             d = row["dark"][0]
             dark = dark_image(d) * scale(config, read_config(d))
         else:
+            if require_dark:
+                raise ValueError(f"No compatible dark for bare light {folder}")
             warnings.warn(f"No compatible dark for bare light {folder}; using uncorrected counts")
         files = file_list(folder)
         offset = offset_mode(files)
@@ -382,28 +401,126 @@ def run(root, output_dir, calibration_file, *, white_refs=DEFAULT_WHITE, stripe_
         x_range=(170, 600), y_range=(5, -50), wavelength_range=(525, 970),
         datatype="int16", apply_savgol=True, frame_len=11, degree=2,
         measurements=None, overwrite=False):
+    calibration = calibration_csv(calibration_file)
+    response, config, ref_path, column = bare_response(root, white_refs, calibration[0], stripe_index)
+    return _run_batch(root, output_dir, calibration, response, config, ref_path, column,
+                      calibration_file, x_range, y_range, wavelength_range, datatype,
+                      apply_savgol, frame_len, degree, measurements, overwrite)
+
+
+def _run_batch(root, output_dir, calibration, response, config, ref_path, column,
+               calibration_file, x_range, y_range, wavelength_range, datatype,
+               apply_savgol, frame_len, degree, measurements, overwrite, sensor=None):
     if datatype not in ("int16", "single"):
         raise ValueError("datatype must be int16 or single")
     root, output_dir = Path(root).resolve(), Path(output_dir).resolve()
     if output_dir == root:
         raise ValueError("Choose a separate output directory")
     output_dir.mkdir(parents=True, exist_ok=True)
-    calibration = calibration_csv(calibration_file)
     rows = match_references(root, measurements, closest=True,
                             exclude_refs=("Testei",), exclude_measurements=("test", "repeat"))
     rows = [r for r in rows if r["measurement"].resolve() != output_dir]
     if not rows:
         raise ValueError("No measurements selected")
-    response, config, ref_path, column = bare_response(root, white_refs, calibration[0], stripe_index)
+    if sensor:
+        for row in rows:
+            model = (row["config"] or {}).get("model", "").upper()
+            # Only enforce identifiable camera names; some XML uses generic model names.
+            for other in SENSOR_PROFILES:
+                if other != sensor and other in model:
+                    raise ValueError(f"{row['measurement']} is {other}, not {sensor}")
     return [process_measurement(r, output_dir, calibration, response, config, ref_path, column,
                                 x_range, y_range, wavelength_range, datatype,
                                 apply_savgol, frame_len, degree, overwrite, calibration_file) for r in rows]
 
 
-def labview_run(root, output_dir, calibration_file, stripe_index=1):
-    """LabVIEW string inputs + I32 stripe; output cluster Boolean, String."""
+def sensor_profile(sensor, reference_root=None):
+    sensor = str(sensor).strip().upper()
+    if sensor not in SENSOR_PROFILES:
+        raise ValueError(f"Unknown sensor {sensor!r}; choose FX10 or FX17")
+    root = REFERENCE_ROOT if reference_root is None else Path(reference_root)
+    return sensor, SENSOR_PROFILES[sensor], root / sensor
+
+
+def prepare_response(sensor, *, reference_root=None, white_refs=None, stripe_index=None,
+                     overwrite=False):
+    """One-time setup from fixed bare-light captures, not called by LabVIEW."""
+    sensor, profile, folder = sensor_profile(sensor, reference_root)
+    calibration = calibration_csv(folder / "calibration.csv")
+    captures = folder / "captures"
+    names = tuple(white_refs or profile["white_refs"])
+    if not names:
+        names = tuple(sorted(p.name for p in captures.iterdir()
+                             if p.is_dir() and p.name.lower().startswith("whiteref")))
+        if len(names) != 1:
+            raise ValueError("Specify the exact white capture(s) in SENSOR_PROFILES")
+    index = profile["stripe_index"] if stripe_index is None else stripe_index
+    if index < 1:
+        raise ValueError("Stripe index must be positive")
+    response, config, ref_path, column = bare_response(
+        captures, names, calibration[0], index, require_dark=True)
+    if not np.any(np.isfinite(response)):
+        raise ValueError("No usable bare-light response")
+    model = config["model"].upper()
+    if any(other != sensor and other in model for other in SENSOR_PROFILES):
+        raise ValueError(f"Bare-light capture is not from {sensor}")
+    output = folder / "response.npz"
+    if output.exists() and not overwrite:
+        raise FileExistsError(f"Response already exists: {output}; use --overwrite intentionally")
+    # Store the native grid and raw dark-subtracted DN with its acquisition settings.
+    # Avoid pickled objects and allow the offline PC to use just this one file.
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        target = Path(tmp) / "response.npz"
+        np.savez(target, sensor=sensor, wavelength_nm=calibration[0],
+                 fwhm_nm=calibration[1], response_dn=response,
+                 exposure=config["ExposureTime"], gain=config["Gain"],
+                 capture=ref_path.relative_to(folder).as_posix(), column=column,
+                 stripe_index=index)
+        os.replace(target, output)
+    print(f"Prepared {output}")
+    return output
+
+
+def load_response(sensor, path):
+    """Validate precomputed response and its sensor identity."""
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing fixed response {path}; prepare it once first")
+    with np.load(path, allow_pickle=False) as data:
+        if str(data["sensor"].item()) != sensor:
+            raise ValueError(f"Response {path} does not belong to {sensor}")
+        wl, fwhm, response = (np.asarray(data[n], dtype=float)
+                             for n in ("wavelength_nm", "fwhm_nm", "response_dn"))
+        if wl.ndim != 1 or not wl.size or fwhm.shape != wl.shape or response.shape != wl.shape:
+            raise ValueError(f"Invalid response dimensions: {path}")
+        if not np.all(np.isfinite(wl)) or not np.all(np.isfinite(fwhm)):
+            raise ValueError(f"Invalid wavelength calibration: {path}")
+        response = validate_response(response)
+        if not np.any(np.isfinite(response)):
+            raise ValueError(f"No usable response: {path}")
+        config = {"ExposureTime": float(data["exposure"]), "Gain": float(data["gain"])}
+        if not all(np.isfinite(v) and v > 0 for v in config.values()):
+            raise ValueError(f"Invalid exposure/gain: {path}")
+        return (wl, fwhm), response, config, str(data["capture"].item()), int(data["column"])
+
+
+def run_sensor(sensor, root, output_dir, *, reference_root=None, x_range=None,
+               y_range=None, wavelength_range=None, datatype="int16",
+               apply_savgol=True, frame_len=11, degree=2, measurements=None,
+               overwrite=False):
+    sensor, profile, folder = sensor_profile(sensor, reference_root)
+    path = folder / "response.npz"
+    calibration, response, config, ref_path, column = load_response(sensor, path)
+    return _run_batch(root, output_dir, calibration, response, config, folder / ref_path, column,
+                      path, profile["x_range"] if x_range is None else x_range,
+                      profile["y_range"] if y_range is None else y_range,
+                      profile["wavelength_range"] if wavelength_range is None else wavelength_range,
+                      datatype, apply_savgol, frame_len, degree, measurements, overwrite, sensor)
+
+
+def labview_run(sensor, root, output_dir):
+    """Three LabVIEW strings -> cluster Boolean, String; no calibration prompts."""
     try:
-        paths = run(root, output_dir, calibration_file, stripe_index=stripe_index)
+        paths = run_sensor(sensor, root, output_dir)
         return True, "\n".join(str(p) for p in paths)
     except Exception as exc:
         return False, f"{type(exc).__name__}: {exc}"
@@ -411,23 +528,31 @@ def labview_run(root, output_dir, calibration_file, stripe_index=1):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("root")
-    p.add_argument("output_dir")
-    p.add_argument("calibration_file")
-    p.add_argument("--white-refs", nargs="+", default=DEFAULT_WHITE)
-    p.add_argument("--stripe-index", type=int, default=1)
-    p.add_argument("--x-range", nargs=2, type=int, default=(170,600))
-    p.add_argument("--y-range", nargs=2, type=int, default=(5,-50))
-    p.add_argument("--wavelength-range", nargs=2, type=float, default=(525,970))
-    p.add_argument("--datatype", choices=("int16","single"), default="int16")
-    p.add_argument("--no-savgol", action="store_true")
-    p.add_argument("--frame-len", type=int, default=11)
-    p.add_argument("--degree", type=int, default=2)
-    p.add_argument("--measurements", nargs="+")
-    p.add_argument("--overwrite", action="store_true")
+    sub = p.add_subparsers(dest="command", required=True)
+    prep = sub.add_parser("prepare-response", help="One-time bare-light calibration")
+    prep.add_argument("sensor", type=str.upper, choices=tuple(SENSOR_PROFILES))
+    prep.add_argument("--white-refs", nargs="+")
+    prep.add_argument("--stripe-index", type=int)
+    prep.add_argument("--overwrite", action="store_true")
+    convert = sub.add_parser("convert", help="Convert measurements using a fixed sensor response")
+    convert.add_argument("sensor", type=str.upper, choices=tuple(SENSOR_PROFILES))
+    convert.add_argument("root")
+    convert.add_argument("output_dir")
+    convert.add_argument("--x-range", nargs=2, type=int)
+    convert.add_argument("--y-range", nargs=2, type=int)
+    convert.add_argument("--wavelength-range", nargs=2, type=float)
+    convert.add_argument("--datatype", choices=("int16","single"), default="int16")
+    convert.add_argument("--no-savgol", action="store_true")
+    convert.add_argument("--frame-len", type=int, default=11)
+    convert.add_argument("--degree", type=int, default=2)
+    convert.add_argument("--measurements", nargs="+")
+    convert.add_argument("--overwrite", action="store_true")
     args = vars(p.parse_args())
-    args["apply_savgol"] = not args.pop("no_savgol")
-    run(**args)
+    if args.pop("command") == "prepare-response":
+        prepare_response(**args)
+    else:
+        args["apply_savgol"] = not args.pop("no_savgol")
+        run_sensor(**args)
 
 
 if __name__ == "__main__":

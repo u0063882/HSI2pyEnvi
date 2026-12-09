@@ -1,4 +1,4 @@
-# HSI2pyEnvi — FX10 transmission conversion
+# HSI2pyEnvi — FX10 / FX17 transmission conversion
 
 Non-interactive Python 3.10 implementation of
 `matlab_src/S03_cube_creation_FX10TRANS.m` through ENVI export.
@@ -33,17 +33,45 @@ the values are assumed already in camera DN. TIFF offset detection follows
 the MATLAB first-frame minimum > 32768 test. Verify these assumptions with
 real data, especially any PNG without sBIT. 
 
+## Fixed sensor response (one-time setup)
+
+The sensor-specific folders are hard-coded relative to the Python module:
+`references/FX10` and `references/FX17`. Put the calibration CSV for each
+sensor in its folder as `calibration.csv`; place the corresponding raw bare
+line-light and matching dark captures under its `captures/` subdirectory.
+See [references/README.md](references/README.md).
+
+Prepare a reusable response once per sensor:
+
+```cmd
+python hsi2pyenvi.py prepare-response FX10
+python hsi2pyenvi.py prepare-response FX17 --white-refs WhiteRef_actual_name
+```
+
+The FX10 white names and stripe 1 match S03. For FX17, set the actual capture
+names and validated crop settings in `SENSOR_PROFILES` at the top of
+`hsi2pyenvi.py`; until then, preparation auto-detects only a single
+unambiguous WhiteRef, and conversion defaults to all spatial pixels and
+spectral bands. Use `--stripe-index` during preparation if necessary.
+A matching dark capture is mandatory for the new preparation command.
+
+The saved `response.npz` contains both spectral calibration and the raw
+dark-subtracted divisor, exposure and gain; it is not peak normalized.
+The original captures are not read during conversion. Only the NPZ is
+needed on the offline PC (along with the sample's own dark references).
+The actual sensor files are local and are not tracked in Git by default.
+
 ## Run (no interaction)
 
 ```cmd
-python hsi2pyenvi.py "D:\MOBA\MOBA_F10X_TRANSMITTANCE_4COLS\FX10" "D:\MOBA\FX10_PYTHON_ENVI" "FX10_calibration.csv"
+python hsi2pyenvi.py convert FX10 "D:\MOBA\MOBA_F10X_TRANSMITTANCE_4COLS\FX10" "D:\MOBA\FX10_PYTHON_ENVI"
 ```
 
 For a first comparison, restrict to one measurement using
 `--measurements GROEN14` (replace with its actual folder name).
-Run `python hsi2pyenvi.py --help` for all options.
+Run `python hsi2pyenvi.py convert --help` for all options. Use FX17 instead of FX10 for the second sensor.
 
-Defaults match S03:
+FX10 defaults match S03 (FX17 defaults are provisional):
 
 - Match XML camera model, width, height, offsets, binning, exposure and gain;
   use closest creation time (on Windows) for sample dark references.
@@ -75,12 +103,11 @@ Defaults match S03:
 ## LabVIEW 2024 Q1
 
 Use Open Python Session (3.10), then Python Node with module path
-`hsi2pyenvi.py`, function `labview_run`. Supply four arguments:
+`hsi2pyenvi.py`, function `labview_run`. Supply three arguments:
 
-1. root (String)
-2. output_dir (String)
-3. calibration_file (String)
-4. stripe_index (I32, normally 1)
+1. sensor (String: FX10 or FX17)
+2. root (String)
+3. output_dir (String)
 
 Return type cluster in order Boolean, String. On success the string
 contains absolute ENVI header paths separated by newlines. On failure
@@ -89,7 +116,7 @@ The function is synchronous and does not use a GUI.
 
 ## Validation
 
-Synthetic tests cover matching, outlier removal, numeric normalization,
+Synthetic tests cover fixed-response preparation and reuse without raw captures, sensor isolation, matching, outlier removal, numeric normalization,
 cropping, ENVI interleave/metadata, overwrite protection, quantization,
 and SG smoothing. Real FX10 data and the original calibration reader
 are still needed to verify numerical parity with MATLAB.
