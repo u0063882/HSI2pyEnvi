@@ -161,6 +161,20 @@ Current sensor defaults retain the full spatial acquisition:
 - On Linux creation times are approximated by birthtime where available,
   otherwise ctime; production target is Windows.
 
+## Offline batch conversion via VS Code
+
+Open `run_batch.py`, edit the DATASETS list (sensor, parent measurement
+folder, output folder), then run with F5. An output of None creates
+`ENVI/` inside that dataset. Each direct sample subfolder containing
+PNG/TIFF frames is processed with the same sensor settings as LabVIEW.
+DarkRef/WhiteRef folders (case-insensitive), the ENVI destination,
+and folders without image frames are skipped. Explicitly named test/repeat
+measurements are included. The sample's matching dark and the precomputed
+bare-light response are reused; missing references trigger raw-DN fallback.
+Individual errors do not stop the batch. Existing files are not overwritten
+unless OVERWRITE_ENVI is enabled. A final summary reports successes, warnings,
+failures and number of exported cubes.
+
 ## Sensor-specific spatial splitting
 
 Configure the original 1-based X (column) cutoff array in `SENSOR_PROFILES`
@@ -243,6 +257,7 @@ dark frames are present. The S03 sample saturation threshold is unset
 when spectralcalib is empty, as in the tested MATLAB workflow; only the
 bare-light response validity threshold is applied. Neither is changed
 by the automatic WLS selection.
+
 
 
 

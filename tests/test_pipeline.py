@@ -241,6 +241,33 @@ class PipelineTests(unittest.TestCase):
                 run_sensor("FX10", root, out2, reference_root=ref_root,
                            calibration_root=cal_root)
 
+    def test_offline_batch_runner(self):
+        from unittest.mock import patch
+        from run_batch import convert_folder
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("TA0", "Test1", "repeat1", "DarkRef_a", "WHITEREF_b", "ENVI", "notes"):
+                folder = root / name
+                folder.mkdir()
+                if name != "notes":
+                    (folder / "frame.PNG").touch()
+            def mock_convert(folder, sensor, output, *, overwrite, messages):
+                self.assertEqual(sensor, "FX10")
+                self.assertEqual(output, root / "ENVI")
+                if folder.name == "TA0":
+                    raise ValueError("synthetic failure")
+                if folder.name == "Test1":
+                    messages.append("WARNING: fallback")
+                return [output / (folder.name + ".hdr")]
+            with patch("run_batch.run_measurement", side_effect=mock_convert) as convert:
+                result = convert_folder("FX10", root)
+                self.assertEqual([call.args[0].name for call in convert.call_args_list],
+                                 ["repeat1", "TA0", "Test1"])
+                self.assertEqual(result["processed"], 2)
+                self.assertEqual(result["failed"], 1)
+                self.assertEqual(result["warnings"], 1)
+                self.assertEqual(len(result["outputs"]), 2)
+
     def test_split_validation(self):
         for points in ([0], [5], [2,2], [3,1], [1,2,3], [1.5], [[1]], True, [True]):
             with self.subTest(points=points), self.assertRaises(ValueError):
@@ -350,6 +377,7 @@ class PipelineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 
 
 
