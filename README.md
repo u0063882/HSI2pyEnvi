@@ -12,6 +12,23 @@ python -m pip install -r requirements.txt
 python -m unittest discover -s tests -v
 ```
 
+## Minimal standalone converter for sharing
+
+`minimal_envi.py` is a small independent script for one acquisition, using
+the sample, sample dark, bare-light and bare-light dark folders directly.
+Edit the paths, WLS file, wavelength range and known illuminated stripe
+column at its top. Exposure/gain are read from the original XML files.
+No NPZ preparation, LabVIEW, automatic matching, binning selection, batch
+discovery, splitting or fallback is required. It writes a full BIP ENVI
+cube (normalized int16 or raw float32). `NORMALIZE=False` needs only the
+sample and WLS. It retains the dark-frame discard/MAD rejection and
+exposure scaling used by the main converter. Optional SciPy smoothing
+uses ordinary Savitzky–Golay filtering; unlike the full pipeline, it
+does not reconstruct partially invalid spectral windows. The normalized
+mode expects compatible darks and explicitly selected matching WLS and
+stripe. Only the script and the existing data/reference/calibration folders
+need to be shared. Dependencies: NumPy, Pillow, and SciPy if smoothing.
+
 ## Calibration
 
 Python reads original two-column Specim WLS files directly (same calibration
@@ -257,6 +274,7 @@ dark frames are present. The S03 sample saturation threshold is unset
 when spectralcalib is empty, as in the tested MATLAB workflow; only the
 bare-light response validity threshold is applied. Neither is changed
 by the automatic WLS selection.
+
 
 
 
