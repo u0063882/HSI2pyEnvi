@@ -23,11 +23,11 @@ from PIL import Image
 # spectrum and its original exposure/gain. No raw bare-light images needed.
 SAMPLE = Path(r"D:\Data\FX10\TA0")
 DARK = Path(r"D:\Data\FX10\DarkRef_sample")
-RESPONSE_NPZ = Path(r"D:\References\FX10\response.npz")
+RESPONSE_NPZ = Path(r"D:\References\FX10\response.npz") #INCLUDED WITH THIS FILE
 
 # Native camera-specific WLS: one row per recorded spectral pixel,
 # columns = wavelength (nm), FWHM (nm). Select the file for your binning.
-CALIBRATION = Path(r"D:\calibrations\FX10\wlcal2b_3210322.wls")
+CALIBRATION = Path(r"D:\calibrations\FX10\wlcal2b_3210322.wls") #INCLUDED WITH THIS FILE
 OUTPUT = Path(r"D:\Data\FX10\ENVI\TA0")  # file stem, WITHOUT .hdr or .dat
 WAVELENGTH_RANGE = (525, 970)  # FX17: (1000, 1150); None keeps all bands
 NORMALIZE = True               # False: raw decoded DN; needs only sample + WLS
