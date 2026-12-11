@@ -6,7 +6,7 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image
 import minimal_envi
-from hsi2pyenvi import run
+from hsi2pyenvi import run, prepare_response
 
 
 class MinimalConverterTests(unittest.TestCase):
@@ -46,15 +46,16 @@ class MinimalConverterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             a = np.full((12,8),100,dtype=np.uint16)
-            w = a.copy()
-            w[:,2:5] += 2000
             cal = root/"cal.wls"
             np.savetxt(cal,np.c_[np.arange(12)+600,np.ones(12)])
+            response_file = root/"response.npz"
+            np.savez(response_file, sensor="FX10", wavelength_nm=np.arange(12)+600,
+                     fwhm_nm=np.ones(12), response_dn=np.full(12,2000.),
+                     exposure=1, gain=1, calibration_file="wlcal2b_3210322.wls")
             options = dict(SAMPLE=self.make_capture(root,"sample",a+1,2),
                            DARK=self.make_capture(root,"DarkRef_sample",a,2),
-                           BARE_LIGHT=self.make_capture(root,"WhiteRef_bare",w,1),
-                           BARE_DARK=self.make_capture(root,"DarkRef_bare",a,1),
-                           CALIBRATION=cal, BARE_COLUMN=4, WAVELENGTH_RANGE=None, SMOOTH=True)
+                           RESPONSE_NPZ=response_file,
+                           CALIBRATION=cal, WAVELENGTH_RANGE=None, SMOOTH=True)
             with patch.multiple(minimal_envi, **options, NORMALIZE=True, OUTPUT=root/"normalized"):
                 hdr = minimal_envi.convert()
                 np.testing.assert_array_equal(np.fromfile(hdr.with_suffix(".dat"),"<i2"),2500)
@@ -74,7 +75,9 @@ class MinimalConverterTests(unittest.TestCase):
             root = Path(tmp)
             n, width = 15, 8
             wl = 500+np.arange(n)*30
-            cal = root/"cal.wls"
+            cal_root = root/"calibrations"
+            cal = cal_root/"FX10"/"wlcal2b_3210322.wls"
+            cal.parent.mkdir(parents=True)
             np.savetxt(cal,np.c_[wl,np.linspace(4,6,n)])
             dark = np.arange(n)[:,None] + np.arange(width)[None,:] + 100
             bare_dark = dark + 20
@@ -88,9 +91,11 @@ class MinimalConverterTests(unittest.TestCase):
             d = self.make_capture(root,"DarkRef_sample", [dark*0,dark,dark,dark+1000,dark], 2, 2)
             w = self.make_capture(root,"WhiteRef_bare", white, 1, 1)
             bd = self.make_capture(root,"DarkRef_bare", [bare_dark*0,bare_dark,bare_dark], 1, 1)
-            opts = dict(SAMPLE=sample,DARK=d,BARE_LIGHT=w,BARE_DARK=bd,
-                        CALIBRATION=cal,BARE_COLUMN=4,WAVELENGTH_RANGE=(530,890),
-                        NORMALIZE=True)
+            response_file = prepare_response("FX10", reference_root=root/"references",
+                                             calibration_root=cal_root, captures_root=root,
+                                             white_refs=[w.name])
+            opts = dict(SAMPLE=sample,DARK=d,RESPONSE_NPZ=response_file,
+                        CALIBRATION=cal,WAVELENGTH_RANGE=(530,890),NORMALIZE=True)
             for smoothing in (False,True):
                 with patch.multiple(minimal_envi, **opts, SMOOTH=smoothing, OUTPUT=root/f"minimal_{smoothing}"):
                     hdr = minimal_envi.convert()
@@ -106,6 +111,29 @@ class MinimalConverterTests(unittest.TestCase):
                     cube = actual.reshape(3,8,13)
                     np.testing.assert_array_equal(cube[:,:,[4,8]],-32768)
                     self.assertEqual(cube[0,0,0],-4545)  # -2/(1100*4)*1e7
+            # The supplied response is sufficient even after raw bare captures are removed.
+            import shutil
+            shutil.rmtree(w)
+            shutil.rmtree(bd)
+            with patch.multiple(minimal_envi, **opts, SMOOTH=True, OUTPUT=root/"npz_only"):
+                hdr = minimal_envi.convert()
+            np.testing.assert_array_equal(np.fromfile(hdr.with_suffix(".dat"),"<i2"),
+                                          np.fromfile(root/"full_True"/"TA0.dat","<i2"))
+            # Reject incorrect sensor or calibration, rather than silently normalizing.
+            with np.load(response_file, allow_pickle=False) as data:
+                fields = dict(data)
+            for name, changes, error in (
+                ("wrong_sensor", {"sensor":"FX17"}, "Response sensor"),
+                ("wrong_grid", {"wavelength_nm":wl+1}, "spectral grids"),
+                ("wrong_binning", {"calibration_file":"wlcal1b_3210322.wls"}, "binning"),
+            ):
+                wrong_npz = root/(name+".npz")
+                np.savez(wrong_npz, **(fields | changes))
+                with patch.multiple(minimal_envi, **(opts | {"RESPONSE_NPZ":wrong_npz}),
+                                    OUTPUT=root/name):
+                    with self.assertRaisesRegex(ValueError,error):
+                        minimal_envi.convert()
+                    self.assertFalse((root/(name+".dat")).exists())
             # A matching buffer shape alone is not sufficient: verify ROI metadata.
             wrong = self.make_capture(root,"wrongDark",dark,2,2,OffsetX=1)
             with patch.multiple(minimal_envi, **(opts | {"DARK":wrong}), OUTPUT=root/"bad"):
@@ -114,7 +142,7 @@ class MinimalConverterTests(unittest.TestCase):
                 self.assertFalse((root/"bad.dat").exists())
             # Raw data do not require any reference or XML.
             (sample/(sample.name+".xml")).unlink()
-            with patch.multiple(minimal_envi, **(opts | {"NORMALIZE":False}),
+            with patch.multiple(minimal_envi, **(opts | {"NORMALIZE":False, "RESPONSE_NPZ":root/"missing.npz"}),
                                 OUTPUT=root/"raw_no_xml"):
                 hdr = minimal_envi.convert()
                 expected = np.stack([a.T[:,1:14] for a in sample_frames])

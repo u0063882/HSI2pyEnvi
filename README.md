@@ -150,28 +150,34 @@ python -m unittest discover -s tests -v
 
 ## Minimal standalone converter for sharing
 
-`minimal_envi.py` is a small independent script for one acquisition, using
-the sample, sample dark, bare-light and bare-light dark folders directly.
-Edit the paths, WLS file, wavelength range and known illuminated stripe
-column at its top. The column is a 1-based detector X coordinate, not the
-enumerated stripe index from MATLAB. Exposure/gain and camera geometry are
-read from the original XML files. Each dark must match its acquisition
-exactly; sample and bare light must share the camera and spectral grid.
-No NPZ preparation, LabVIEW, automatic matching, binning selection, batch
-discovery, splitting or fallback is required. It writes a full BIP ENVI
-cube (normalized int16 or raw float32). `NORMALIZE=False` needs only the
-sample and WLS. It retains the dark-frame discard/MAD rejection and
-exposure scaling used by the main converter. Optional Savitzky–Golay
-smoothing now uses the same finite-band local polynomial fits as the main
-pipeline, including shifted endpoint windows. Invalid response bands are
-marked NaN before smoothing; a local fit can reconstruct them when at least
-three valid bands are available. With smoothing disabled they remain invalid
-(-32768). int16 clipping is reported as a warning. The normalized mode
-expects explicitly selected matching WLS and stripe; it does not auto-detect
-either. Synthetic tests compare the stored cubes element-by-element against
-the full pipeline with smoothing enabled and disabled. Real acquisition
-parity still depends on correct stripe/WLS selection and native image encoding. Only the script and the existing data/reference/calibration folders
-need to be shared. Dependencies: NumPy, Pillow, and SciPy if smoothing.
+`minimal_envi.py` is an independent transmission converter for one acquisition.
+Share the script, the camera-specific native WLS calibration and the **already
+prepared** response NPZ for the camera and spectral binning used. The user
+supplies their sample and matching sample dark folders (frames + XML).
+
+Edit these settings at the top of the script:
+
+- `SAMPLE`: sample acquisition directory.
+- `DARK`: matching sample dark acquisition directory.
+- `RESPONSE_NPZ`: supplied bare-light response file; select the correct camera
+  and binning. Its spectrum is already dark-subtracted, and it records the
+  exposure/gain, wavelength and FWHM grid.
+- `CALIBRATION`: matching original WLS file.
+- `OUTPUT`: ENVI output file stem, without extension.
+- `WAVELENGTH_RANGE`: FX10 (525, 970) or FX17 (1000, 1150), or None.
+- `NORMALIZE`, `SMOOTH`, `SCALE`: processing options.
+
+No raw bare-light capture, bare-light dark, peak detection or prerun is
+needed. The script validates the response sensor and spectral grid against
+the sample XML and WLS; rejects mismatched sample darks; and scales the
+supplied reference using the sample/reference exposure and linear gain.
+Run directly with `python minimal_envi.py` (or VS Code). It writes one full
+BIP ENVI cube. With `NORMALIZE=False`, only the sample and WLS are needed
+(raw float32 DN). With normalization it writes int16 and scale 1e7.
+Missing or invalid normalized-mode inputs raise an error; there is no
+automatic DN fallback in this standalone example. Optional SG smoothing
+matches the full pipeline's finite-band local fits. No project imports;
+dependencies are NumPy, Pillow, and SciPy if smoothing is enabled.
 
 ## Calibration
 

@@ -1,7 +1,7 @@
 """Standalone Specim FX10/FX17 transmission converter (MATLAB S03).
 
 This is a deliberately self-contained, readable example: no project imports,
-NPZ preparation, automatic reference search, cropping or splitting. Set the
+NPZ generation, automatic reference search, cropping or splitting. Set the
 paths below and run this file. It streams one camera image at a time instead
 of allocating an entire hypercube in RAM.
 
@@ -18,21 +18,18 @@ import numpy as np
 from PIL import Image
 
 # ---- User settings ---------------------------------------------------------
-# Each acquisition folder contains original monochrome PNG/TIFF frames + XML.
-# A sample dark must match the sample settings; a bare-light dark must match
-# the bare-light settings. The sample and bare light may have different
-# exposure/gain, but must come from the same sensor and spectral grid.
+# The sample and its matching dark contain monochrome PNG/TIFF frames + XML.
+# The supplied NPZ already contains the selected, dark-corrected bare-light
+# spectrum and its original exposure/gain. No raw bare-light images needed.
 SAMPLE = Path(r"D:\Data\FX10\TA0")
 DARK = Path(r"D:\Data\FX10\DarkRef_sample")
-BARE_LIGHT = Path(r"D:\References\FX10\WhiteRef_bare")
-BARE_DARK = Path(r"D:\References\FX10\DarkRef_bare")
+RESPONSE_NPZ = Path(r"D:\References\FX10\response.npz")
 
 # Native camera-specific WLS: one row per recorded spectral pixel,
 # columns = wavelength (nm), FWHM (nm). Select the file for your binning.
 CALIBRATION = Path(r"D:\calibrations\FX10\wlcal2b_3210322.wls")
 OUTPUT = Path(r"D:\Data\FX10\ENVI\TA0")  # file stem, WITHOUT .hdr or .dat
 WAVELENGTH_RANGE = (525, 970)  # FX17: (1000, 1150); None keeps all bands
-BARE_COLUMN = 368              # center of illuminated stripe, 1-based (MATLAB)
 NORMALIZE = True               # False: raw decoded DN; needs only sample + WLS
 SMOOTH = True                  # SG smoothing (11 bands, polynomial degree 2)
 SCALE = 1e7                    # integer storage multiplier; divide by it to read
@@ -179,48 +176,54 @@ def convert():
         if not np.isfinite(SCALE) or SCALE <= 0:
             raise ValueError("SCALE must be finite and positive")
 
-        # 2. Read the settings and check all explicit reference pairings.
-        sample, bare = settings(SAMPLE), settings(BARE_LIGHT)
-        if settings(DARK) != sample or settings(BARE_DARK) != bare:
-            raise ValueError("Each dark reference must match its acquisition camera settings")
-        if any(sample[k] != bare[k] for k in ("Model_Name", "Height", "OffsetY", "BinningVertical")):
-            raise ValueError("Sample/bare light must use the same camera and spectral grid")
+        # 2. Read the sample XML and validate the sample dark reference.
+        sample = settings(SAMPLE)
+        if settings(DARK) != sample:
+            raise ValueError("Sample dark reference must match sample camera settings")
         if (sample["Width"], sample["Height"]) != shape:
             raise ValueError("Sample image dimensions do not match XML")
-
-        # 3. Compute the dark-corrected bare-light response in native DN.
         dark = dark_mean(DARK)
-        bare_dark = dark_mean(BARE_DARK)
-        white = frames(BARE_LIGHT)
-        get_white = reader(white)
-        bare_shape = (int(bare["Width"]), int(bare["Height"]))
-        if dark.shape != shape or bare_dark.shape != bare_shape:
-            raise ValueError("Reference geometry must match its acquisition")
-        # The user selects the illuminated stripe center (not the MATLAB
-        # plotted stripe INDEX). Average its center and adjacent columns,
-        # clipped at detector edges, then average all bare-light scan lines.
-        col = BARE_COLUMN-1
-        if not isinstance(col, (int, np.integer)) or not 0 <= col < bare_shape[0]:
-            raise ValueError("Invalid 1-based bare-light stripe column")
-        stripe = slice(max(0, col-1), min(bare_shape[0], col+2))
-        response = np.zeros(len(wl))
-        for p in white:
-            a = get_white(p)
-            if a.shape != bare_shape:
-                raise ValueError(f"Inconsistent bare-light frame dimensions: {p}")
-            response += (a-bare_dark)[stripe].mean(axis=0)
-        response /= len(white)
-        # S03 accepts only strictly positive, non-saturated response bands.
-        # 4090 is the threshold used in MATLAB for these native camera DN.
-        # Do NOT normalize the response by its peak: it is a physical DN divisor.
+        if dark.shape != shape:
+            raise ValueError("Sample/dark frame dimensions do not match")
+
+        # 3. Load the supplied, precomputed bare-light response.
+        # The NPZ contains raw dark-subtracted DN, not a peak-normalized
+        # spectrum. It also stores the native wavelength/FWHM grid and
+        # the exposure and linear gain at which the bare light was recorded.
+        # Do NOT subtract another dark from this response or detect peaks.
+        with np.load(RESPONSE_NPZ, allow_pickle=False) as ref:
+            sensor = str(ref["sensor"].item()).upper()
+            ref_wl = np.asarray(ref["wavelength_nm"], dtype=float)
+            ref_fwhm = np.asarray(ref["fwhm_nm"], dtype=float)
+            response = np.asarray(ref["response_dn"], dtype=float)
+            bare_exp = float(ref["exposure"].item())
+            bare_gain = float(ref["gain"].item())
+            # The standard response NPZ stores the WLS filename as provenance.
+            # If it identifies the binning, verify that against the sample XML.
+            cal_name = str(ref["calibration_file"].item()) if "calibration_file" in ref else ""
+        if sensor not in ("FX10", "FX17"):
+            raise ValueError(f"Unknown response sensor: {sensor}")
+        models = [name for name in ("FX10", "FX17") if name in sample["Model_Name"].upper()]
+        if models != [sensor]:
+            raise ValueError(f"Response sensor {sensor} does not match sample XML model")
+        if (not np.array_equal(ref_wl, wl) or not np.array_equal(ref_fwhm, fwhm)
+                or response.shape != wl.shape):
+            raise ValueError("NPZ response and native WLS spectral grids do not match")
+        binning = re.match(r"wlcal(\d+)b", cal_name, re.IGNORECASE)
+        if binning and sample["BinningVertical"] != int(binning.group(1)):
+            raise ValueError("NPZ response binning does not match sample XML")
+        if not all(np.isfinite(v) and v > 0 for v in (bare_exp, bare_gain)):
+            raise ValueError("Invalid exposure/gain in response NPZ")
+        # Retain only strictly positive, non-saturated response values,
+        # as in MATLAB S03. Existing invalid bands remain NaN.
         response[(response <= 0) | (response >= 4090) | ~np.isfinite(response)] = np.nan
         if not np.isfinite(response[bands]).any():
             raise ValueError("No valid bare-light response in selected wavelengths")
 
-        # 4. Scale bare-light DN to sample exposure and linear camera gain.
+        # 4. Scale the saved bare-light DN to sample exposure and linear gain.
         # T = max(sample - dark, -2) / (response * exposure_ratio * gain_ratio)
-        exposure_ratio = sample["ExposureTime"] / bare["ExposureTime"]
-        gain_ratio = sample["Gain"] / bare["Gain"]
+        exposure_ratio = sample["ExposureTime"] / bare_exp
+        gain_ratio = sample["Gain"] / bare_gain
         divisor = response[bands] * exposure_ratio * gain_ratio
 
     # 5. Export one line at a time to avoid a large in-memory cube.
