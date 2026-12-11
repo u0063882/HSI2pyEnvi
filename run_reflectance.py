@@ -3,7 +3,7 @@ from hsi2pyenvi import labview_convert_reflectance
 
 MEASUREMENT_FOLDER = r"D:\MOBA\MOBA_F10X_REFLECTANCE_4COLS\FX10\TA0"
 SENSOR = "FX10"
-OUTPUT_DIR = ""  # defaults to ENVI beside the measurement
+OUTPUT_DIR = ""  # defaults to SessionFolder/<sensor>Envi
 
 if __name__ == "__main__":
     success, message = labview_convert_reflectance(MEASUREMENT_FOLDER, SENSOR, OUTPUT_DIR)

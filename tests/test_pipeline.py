@@ -1,14 +1,32 @@
 import tempfile
 import shutil
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from hsi2pyenvi import run, quantize, smooth_spectral, resolve_range, match_references, prepare_response, run_sensor, load_response, read_calibration, sensor_calibration, split_regions, SENSOR_PROFILES, run_measurement, labview_convert_measurement, calibration_for_capture, response_location, mark_response_failure
+from hsi2pyenvi import run, quantize, smooth_spectral, resolve_range, match_references, prepare_response, run_sensor, load_response, read_calibration, sensor_calibration, split_regions, SENSOR_PROFILES, run_measurement, labview_convert_measurement, calibration_for_capture, response_location, mark_response_failure, measurement_output_dir
 
 
 class PipelineTests(unittest.TestCase):
+    def test_measurement_destination(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Path(tmp)
+            for source in ("FX10", "FX17"):
+                folder = session / source / "TA0"
+                folder.mkdir(parents=True)
+                for sensor in ("FX10", "FX17"):
+                    expected = session / f"{sensor}Envi"
+                    self.assertEqual(measurement_output_dir(folder, sensor), expected)
+                    with patch("hsi2pyenvi.run_sensor",
+                                                          return_value=[expected / "TA0.hdr"]) as convert:
+                        ok, result = labview_convert_measurement(str(folder), sensor)
+                        self.assertTrue(ok, result)
+                        self.assertEqual(convert.call_args.args, (sensor, folder.parent, expected))
+                self.assertEqual(measurement_output_dir(folder, "FX10", session / "custom"),
+                                 session / "custom")
+
     def test_full_pipeline(self):
         from unittest.mock import patch
         # Most synthetic acquisitions are only eight columns wide.
@@ -158,7 +176,7 @@ class PipelineTests(unittest.TestCase):
                 ok, result = labview_convert_measurement(str(root/"sample"))
                 self.assertTrue(ok)
                 self.assertEqual(result, str(paths_latest[0]))
-                self.assertEqual(convert.call_args.args, ("FX10", root, root/"ENVI"))
+                self.assertEqual(convert.call_args.args, ("FX10", root, root.parent/"FX10Envi"))
                 self.assertEqual(convert.call_args.kwargs["measurements"], ["sample"])
                 self.assertNotIn("split_points", convert.call_args.kwargs)
             ok, result = labview_convert_measurement(str(root/"not_present"))
@@ -377,6 +395,7 @@ class PipelineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

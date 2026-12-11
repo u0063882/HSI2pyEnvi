@@ -802,6 +802,18 @@ def run_sensor(sensor, root, output_dir, *, reference_root=None, calibration_roo
                       selector=select)
 
 
+def measurement_output_dir(folder, sensor, output_dir=None):
+    """Route Session/FXxx/Measurement to Session/<sensor>Envi."""
+    if output_dir:
+        return Path(output_dir).resolve()
+    folder = Path(folder).resolve()
+    sensor, _, _ = sensor_profile(sensor)
+    if folder.parent.name.upper() in SENSOR_PROFILES:
+        return folder.parent.parent / f"{sensor}Envi"
+    # Retain the old default for acquisitions outside the session layout.
+    return folder.parent / "ENVI"
+
+
 def run_measurement(measurement_folder, sensor=None, output_dir=None, **options):
     """Convert exactly one completed acquisition, using its parent to match darks."""
     folder = Path(measurement_folder).resolve()
@@ -815,7 +827,7 @@ def run_measurement(measurement_folder, sensor=None, output_dir=None, **options)
         if len(candidates) != 1:
             raise ValueError(f"Cannot determine sensor from Model_Name={model!r}; supply FX10 or FX17")
         sensor = candidates[0]
-    destination = folder.parent / "ENVI" if not output_dir else Path(output_dir)
+    destination = measurement_output_dir(folder, sensor, output_dir)
     if destination.resolve() == folder:
         raise ValueError("Choose an output directory separate from the raw measurement")
     return run_sensor(sensor, folder.parent, destination, measurements=[folder.name], **options)
@@ -846,7 +858,7 @@ def run_reflectance(measurement_folder, sensor="", output_dir="", *,
         raise ValueError(f"Measurement does not match sensor {sensor}")
     if datatype not in ("int16", "single"):
         raise ValueError("datatype must be int16 or single")
-    destination = (Path(output_dir) if output_dir else folder.parent / "ENVI").resolve()
+    destination = measurement_output_dir(folder, sensor, output_dir)
     if destination in (folder, folder.parent):
         raise ValueError("Choose an output directory separate from the raw data")
     calibration_path, calibration = calibration_for_capture(sensor, folder, calibration_root)
@@ -864,7 +876,7 @@ def run_reflectance(measurement_folder, sensor="", output_dir="", *,
 
 
 def labview_convert_reflectance(measurement_folder, sensor="", output_dir=""):
-    """LabVIEW: three strings -> (Boolean, String) with HDR paths or error."""
+    """LabVIEW: measurement folder, sensor -> (Boolean, String); output optional."""
     try:
         messages = []
         paths = run_reflectance(measurement_folder, sensor, output_dir, messages=messages)

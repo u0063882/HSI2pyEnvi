@@ -33,15 +33,17 @@ class ReflectanceTests(unittest.TestCase):
             dark = np.full((11, 6), 100)
             white = dark + np.arange(1, 7) * 400
             sample = dark + (white-dark) // 4
-            folder = root / "TA0"
+            camera_dir = root / "FX17"  # folder name intentionally differs from XML
+            camera_dir.mkdir()
+            folder = camera_dir / "TA0"
             capture(folder, [sample]*3)
-            capture(root / "DarkRef", [dark*0, dark, dark])
+            capture(camera_dir / "DarkRef", [dark*0, dark, dark])
             capture(folder / "WhiteRef", [white*0, white, white])
-            capture(root / "WhiteRef_wrong", [white]*3, ExposureTime=20)
-            out = root / "ENVI"
+            capture(camera_dir / "WhiteRef_wrong", [white]*3, ExposureTime=20)
+            out = root / "FX10Envi"
             with patch("hsi2pyenvi.CALIBRATION_ROOT", root / "calibrations"), \
                     patch.dict(SENSOR_PROFILES["FX10"], {"split_points": [2, 4]}):
-                ok, msg = labview_convert_reflectance(str(folder), "FX10", str(out))
+                ok, msg = labview_convert_reflectance(str(folder), "FX10")
                 self.assertTrue(ok, msg)
                 hdr = out / "TA0.hdr"
                 self.assertIn("samples = 6", hdr.read_text())

@@ -218,7 +218,7 @@ The VS Code test, CLI and LabVIEW entry points use these same settings.
 ## Automatic conversion after acquisition (LabVIEW)
 
 After the camera has finished writing all PNG/TIFF frames and its XML,
-pass the full path of the new measurement folder (e.g. D:/Measurements/TA0)
+pass the full path of the new measurement folder (e.g. D:/SessionFolder/FX10/TA0)
 to `labview_convert_measurement` in `hsi2pyenvi.py`.
 
 ```python
@@ -226,7 +226,13 @@ labview_convert_measurement(measurement_folder, sensor="", output_dir="")
 ```
 
 Only the first argument is required. The sensor is inferred from XML
-Model_Name (FX10/FX17), and the default output is a sibling ENVI folder.
+Model_Name (FX10/FX17). For a session path `SessionFolder/FX10/TA0`
+or `SessionFolder/FX17/TA0`, the default destination is
+`SessionFolder/<sensor>Envi`, determined by the supplied sensor, not the
+input camera-folder name. The source acquisition is read from the supplied
+path; its XML camera must match the selected sensor. For other folder layouts,
+the legacy sibling ENVI default is retained. An explicit output_dir overrides
+the default. LabVIEW only needs to pass measurement_folder and sensor.
 A missing output directory is created automatically, including parent directories.
 The sensor profile determines splitting.
 Dark reference matching uses the measurement parent, including the
@@ -238,7 +244,7 @@ existing files. The batch function below remains available.
 For an external process (System Exec.vi), use:
 
 ```cmd
-C:\Python310\python.exe run_latest.py "D:\Measurements\TA0"
+C:\Python310\python.exe run_latest.py "D:\SessionFolder\FX10\TA0" --sensor FX10
 ```
 
 Exit code 0 means success; 1 means failure. The Python Node is preferred
@@ -288,11 +294,11 @@ by the automatic WLS selection.
 
 Use the same `hsi2pyenvi.py` Python module, but select function
 `labview_convert_reflectance` in the Python Node instead of
-`labview_convert_measurement`. The three input strings and output cluster
-(Boolean, String) are unchanged:
+`labview_convert_measurement`. The two input strings (measurement_folder, sensor) and output cluster
+(Boolean, String) are unchanged; output_dir is an optional override:
 
 ```python
-labview_convert_reflectance(measurement_folder, sensor, output_dir)
+labview_convert_reflectance(measurement_folder, sensor, output_dir="")
 ```
 
 The measurement folder contains the sample PNG/TIFF frames and acquisition XML.
@@ -314,8 +320,8 @@ in Python with `split_points=[350, 750]` (FX10) or `split_points=[200, 420]`
 (FX17); one cut produces two pieces. None or [] produces one cube.
 Transmission defaults are unchanged. For an exact S02-style spatial crop, call Python directly:
 `run_reflectance(folder, "FX10", output_dir, x_range=(250, 750), split_points=[])`.
-An empty output directory string defaults to a sibling ENVI directory,
-created automatically. Missing/unusable white or dark references produce
+An empty output directory string defaults to SessionFolder/<sensor>Envi,
+created automatically (same routing as transmission). Missing/unusable white or dark references produce
 unmodified float32 DN cubes and a WARNING message with success=True.
 Actual processing errors return False and an error message.
 

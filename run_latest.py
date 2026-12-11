@@ -1,18 +1,31 @@
 """Standalone command-line entry point for a completed LabVIEW acquisition."""
 import argparse
 
-from hsi2pyenvi import labview_convert_measurement
+from hsi2pyenvi import run_measurement
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("measurement_folder", help="Full path to the completed raw acquisition")
     parser.add_argument("--sensor", choices=("FX10", "FX17"), default="")
-    parser.add_argument("--output-dir", default="")
+    parser.add_argument("--output-dir", default="", help="Defaults to SessionFolder/<sensor>Envi")
+    parser.add_argument("--split-points", type=int, nargs="*")
+    parser.add_argument("--split-axis", choices=("X", "Y"), default="X")
+    parser.add_argument("--split-three", action="store_true")
     args = parser.parse_args()
-    success, message = labview_convert_measurement(**vars(args))
-    print(message)
-    return 0 if success else 1
+    try:
+        messages = []
+        split_points = args.split_points
+        if args.split_three and split_points is not None:
+            parser.error("Choose either --split-three or --split-points")
+        paths = run_measurement(args.measurement_folder, args.sensor, args.output_dir,
+                                split_points=split_points, split_axis=args.split_axis,
+                                messages=messages)
+        print("\n".join(messages + [str(p) for p in paths]))
+        return 0
+    except Exception as exc:
+        print(f"{type(exc).__name__}: {exc}")
+        return 1
 
 
 if __name__ == "__main__":
