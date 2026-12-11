@@ -175,7 +175,12 @@ Run directly with `python minimal_envi.py` (or VS Code). It writes one full
 BIP ENVI cube. With `NORMALIZE=False`, only the sample and WLS are needed
 (raw float32 DN). With normalization it writes int16 and scale 1e7.
 Missing or invalid normalized-mode inputs raise an error; there is no
-automatic DN fallback in this standalone example. Optional SG smoothing
+automatic DN fallback in this standalone example. A response with a
+neighboring `response*.failed.txt` marker is rejected. The header records
+the response filename, acquisition and reference exposure/gain, and number
+of clipped values. At scale 1e7, the largest representable positive fraction
+is 0.0032767 (0.32767% transmission); if higher transmission is expected,
+choose a lower SCALE deliberately. Optional SG smoothing
 matches the full pipeline's finite-band local fits. No project imports;
 dependencies are NumPy, Pillow, and SciPy if smoothing is enabled.
 

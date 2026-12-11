@@ -41,6 +41,50 @@ class MinimalConverterTests(unittest.TestCase):
             files = minimal_envi.frames(root)
             self.assertEqual([p.name for p in files], ["frame2.png", "frame10.png"])
             np.testing.assert_array_equal(minimal_envi.read(files[0]), [[1,3],[2,4]])
+            # 8-bit grayscale PNGs must not be treated as 16-bit storage.
+            info8 = PngInfo()
+            info8.add(b"sBIT", bytes([6]))
+            path8 = root/"eight.png"
+            Image.fromarray(raw.astype(np.uint8)).save(path8,pnginfo=info8)
+            np.testing.assert_array_equal(minimal_envi.read(path8), [[4,12],[8,16]])
+
+    def test_native_calibrations_both_cameras(self):
+        # Exercise the real supplied wavelength grids at every supported
+        # hardware binning mode with synthetic sample/dark acquisitions.
+        base = Path(__file__).resolve().parents[1] / "calibrations"
+        with tempfile.TemporaryDirectory() as tmp:
+            for sensor, limits in (("FX10",(525,970)), ("FX17",(1000,1150))):
+                for binning in (1,2,4,8):
+                    with self.subTest(sensor=sensor, binning=binning):
+                        root = Path(tmp)/f"{sensor}_{binning}"
+                        root.mkdir()
+                        name = f"wlcal{binning}b" + ("_3210322" if sensor=="FX10" else "") + ".wls"
+                        cal = base/sensor/name
+                        wl,fwhm = np.loadtxt(cal).T
+                        dark = np.full((len(wl),4),100,dtype=np.uint16)
+                        sample = self.make_capture(root,"sample",dark+1,2,2,
+                                                   Model_Name=sensor,BinningVertical=binning)
+                        d = self.make_capture(root,"dark",dark,2,2,
+                                              Model_Name=sensor,BinningVertical=binning)
+                        ref = root/"response.npz"
+                        np.savez(ref,sensor=sensor,wavelength_nm=wl,fwhm_nm=fwhm,
+                                 response_dn=np.full(len(wl),1000.),exposure=1,gain=1,
+                                 calibration_file=name)
+                        opts = dict(SAMPLE=sample,DARK=d,RESPONSE_NPZ=ref,CALIBRATION=cal,
+                                    OUTPUT=root/"cube",WAVELENGTH_RANGE=limits,
+                                    NORMALIZE=True,SMOOTH=True)
+                        with patch.multiple(minimal_envi,**opts):
+                            hdr = minimal_envi.convert()
+                        data = np.fromfile(hdr.with_suffix(".dat"),"<i2")
+                        self.assertEqual(data.size,3*4*np.count_nonzero((wl>=limits[0])&(wl<=limits[1])))
+                        np.testing.assert_array_equal(data,2500)
+                        self.assertIn(f"sensor: {sensor}",hdr.read_text())
+                        self.assertIn("response_file: response.npz",hdr.read_text())
+                        # A stale NPZ with a failed-preparation marker must be refused.
+                        ref.with_suffix(".failed.txt").write_text("bare reference missing")
+                        with patch.multiple(minimal_envi,**(opts | {"OUTPUT":root/"stale"})):
+                            with self.assertRaisesRegex(ValueError,"marked unavailable"):
+                                minimal_envi.convert()
 
     def test_raw_and_transmission(self):
         with tempfile.TemporaryDirectory() as tmp:
