@@ -1,4 +1,4 @@
-"""Standalone command-line entry point for a completed LabVIEW acquisition."""
+"""Standalone transmission converter for a completed acquisition."""
 import argparse
 
 from hsi2pyenvi import run_measurement

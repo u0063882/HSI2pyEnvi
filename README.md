@@ -1,8 +1,144 @@
-# HSI2pyEnvi — FX10 / FX17 transmission conversion
+# HSI2pyEnvi — FX10 / FX17 transmission and reflectance conversion
 
-Non-interactive Python 3.10 implementation of
-`matlab_src/S03_cube_creation_FX10TRANS.m` through ENVI export.
+Non-interactive Python 3.10 implementation of the MATLAB workflows
+`matlab_src/S03_cube_creation_FX10TRANS.m` (transmission) and
+`matlab_src/S02_cube_creation_FX10REFL.m` (reflectance) through ENVI export.
 No plots, file pickers, waitbars, or later egg analysis.
+
+## Quick start: prepare the data
+
+Use the same acquisition folder layout for both modes. Keep reflectance and
+transmission experiments in separate session folders so that their reference
+captures and ENVI outputs cannot be mixed.
+
+### 1. Common requirements
+
+- Python 3.10 (64-bit) and the modules listed in `requirements.txt` (NumPy, SciPy, Pillow).
+- Keep the original camera WLS files in the repository's `calibrations/FX10/`
+  and `calibrations/FX17/` folders. Use the calibration belonging to your camera.
+- Each sample/reference capture folder contains the original monochrome PNG
+  (or TIFF) frames and its original LabVIEW acquisition XML. The XML must
+  contain CameraParameters, including Model_Name, Width, Height, OffsetX,
+  OffsetY, BinningHorizontal, BinningVertical, ExposureTime and Gain.
+- Preserve the acquisition filenames and timestamps. Use at least two frames
+  per reference (the first is discarded); record more for stable averaging.
+- Record a dark reference with the same camera, geometry, spectral/spatial
+  binning, exposure and gain as the sample. If settings change, record a new
+  matching reference. Use a folder name beginning with `DarkRef`.
+- Wait until the sample frames and XML are completely written before converting.
+
+### 2. Reflectance — sample + dark + white target
+
+Record a white reference of the illuminated white standard, with the same
+settings as the sample and without saturation. Store it in a folder beginning
+with `WhiteRef`. References can be siblings of the sample or nested inside it.
+
+Example:
+
+```text
+D:\ReflectanceSession\
+    FX10\
+        TA0\
+            TA0.xml
+            frame0001.png
+            frame0002.png
+            ...
+        DarkRef_TA0\
+            DarkRef_TA0.xml
+            frame0001.png
+            ...
+        WhiteRef_TA0\
+            WhiteRef_TA0.xml
+            frame0001.png
+            ...
+    FX17\
+        TA0\ ...
+        DarkRef_TA0\ ...
+        WhiteRef_TA0\ ...
+```
+
+No response preparation or NPZ files are required. The converter finds
+compatible local dark/white captures for the selected sample, choosing the
+closest compatible XML creation time. It applies (sample−dark)/(white−dark).
+Open `run_reflectance.py` in VS Code, edit `MEASUREMENT_FOLDER` and
+`SENSOR`, and run. Leave `OUTPUT_DIR = ""` for automatic placement.
+
+### 3. Transmission — sample + dark + fixed bare-light response
+
+The session contains sample and sample dark captures, as in the reflectance
+example, but a local white target is **not** used for normalization.
+
+Before experiments, record the direct bare line-light (no sample in the
+optical path). Use a short enough exposure to avoid saturation and record
+a matching dark at those same bare-light settings. The bare-light exposure
+and gain may differ from the sample; the program compensates using XML.
+Use the same native spectral binning as the planned samples. Prepare one
+response per sensor and spectral binning configuration.
+
+Recommended repository layout (or use external paths in prerun.py):
+
+```text
+HSI2pyEnvi/
+    calibrations/
+        FX10/ *.wls
+        FX17/ *.wls
+    references/
+        FX10/
+            captures/
+                WhiteRef_BareLight/   [frames + XML]
+                DarkRef_BareLight/    [frames + XML]
+        FX17/
+            captures/
+                WhiteRef_BareLight/   [frames + XML]
+                DarkRef_BareLight/    [frames + XML]
+    prerun.py
+    run_transmission.py
+    run_reflectance.py
+    hsi2pyenvi.py
+```
+
+1. Open `prerun.py` and select the sensors in `SENSORS`.
+2. For each sensor, set `captures_root`, the exact bare-light folder name(s)
+   in `white_refs`, and optionally `dark_refs`. With `dark_refs=None`,
+   matching darks are found by XML. Select the correct illuminated stripe
+   using `stripe_index` (1-based; default 1).
+3. Run the script. Confirm SUCCESS for each required sensor and binning mode.
+   The generated response NPZ is saved under `references/<sensor>/`.
+4. Keep the response and calibration files on the acquisition PC. Regenerate
+   the response before an experiment when measuring new bare-light references,
+   or changing spectral binning/optical setup. NPZ files are ignored by Git.
+5. Record a sample and its matching sample dark in the session folder.
+6. Convert the completed acquisition:
+
+```cmd
+python run_transmission.py "D:\TransmissionSession\FX10\TA0" --sensor FX10
+```
+
+The bare-light raw capture is not read during live conversion.
+
+### 4. LabVIEW and automatic ENVI output (both modes)
+
+Open a Python 3.10 session and use the Python Node with module
+`hsi2pyenvi.py`. Pass two strings, in order: the completed
+`measurement_folder` and the actual `sensor` (FX10 or FX17).
+
+| Mode | Python Node function | Default output |
+| --- | --- | --- |
+| Transmission | `labview_convert_measurement` | Three X-split cubes (sensor presets) |
+| Reflectance | `labview_convert_reflectance` | One full cube |
+
+For `D:\SessionFolder\FX10\TA0`, sensor FX10 produces
+`D:\SessionFolder\FX10Envi\TA0*.hdr/.dat`. Sensor FX17 routes to
+`D:\SessionFolder\FX17Envi\`, regardless of the input camera-folder name.
+The input path must still contain the intended camera's raw data and XML.
+The output folder is created automatically. An explicit third output-directory
+string is optional.
+
+The return cluster is Boolean followed by String. On success the String
+contains the absolute output HDR path(s). If references are missing or
+unusable, the output is raw DN (float32), success is True, and the String
+starts with WARNING. Display these warnings to the operator. False means
+the export failed. Existing output files are not overwritten by default.
 
 ## Setup (online Windows development PC)
 
@@ -244,7 +380,7 @@ existing files. The batch function below remains available.
 For an external process (System Exec.vi), use:
 
 ```cmd
-C:\Python310\python.exe run_latest.py "D:\SessionFolder\FX10\TA0" --sensor FX10
+C:\Python310\python.exe run_transmission.py "D:\SessionFolder\FX10\TA0" --sensor FX10
 ```
 
 Exit code 0 means success; 1 means failure. The Python Node is preferred
@@ -252,7 +388,7 @@ if the caller needs the Boolean/String cluster directly.
 
 ## LabVIEW 2024 Q1
 
-Use Open Python Session (3.10), then Python Node with module path
+For **batch transmission** only, use Open Python Session (3.10), then Python Node with module path
 `hsi2pyenvi.py`, function `labview_run`. Supply three required arguments:
 
 1. sensor (String: FX10 or FX17)
