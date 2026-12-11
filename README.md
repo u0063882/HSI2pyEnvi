@@ -153,16 +153,24 @@ python -m unittest discover -s tests -v
 `minimal_envi.py` is a small independent script for one acquisition, using
 the sample, sample dark, bare-light and bare-light dark folders directly.
 Edit the paths, WLS file, wavelength range and known illuminated stripe
-column at its top. Exposure/gain are read from the original XML files.
+column at its top. The column is a 1-based detector X coordinate, not the
+enumerated stripe index from MATLAB. Exposure/gain and camera geometry are
+read from the original XML files. Each dark must match its acquisition
+exactly; sample and bare light must share the camera and spectral grid.
 No NPZ preparation, LabVIEW, automatic matching, binning selection, batch
 discovery, splitting or fallback is required. It writes a full BIP ENVI
 cube (normalized int16 or raw float32). `NORMALIZE=False` needs only the
 sample and WLS. It retains the dark-frame discard/MAD rejection and
-exposure scaling used by the main converter. Optional SciPy smoothing
-uses ordinary Savitzky–Golay filtering; unlike the full pipeline, it
-does not reconstruct partially invalid spectral windows. The normalized
-mode expects compatible darks and explicitly selected matching WLS and
-stripe. Only the script and the existing data/reference/calibration folders
+exposure scaling used by the main converter. Optional Savitzky–Golay
+smoothing now uses the same finite-band local polynomial fits as the main
+pipeline, including shifted endpoint windows. Invalid response bands are
+marked NaN before smoothing; a local fit can reconstruct them when at least
+three valid bands are available. With smoothing disabled they remain invalid
+(-32768). int16 clipping is reported as a warning. The normalized mode
+expects explicitly selected matching WLS and stripe; it does not auto-detect
+either. Synthetic tests compare the stored cubes element-by-element against
+the full pipeline with smoothing enabled and disabled. Real acquisition
+parity still depends on correct stripe/WLS selection and native image encoding. Only the script and the existing data/reference/calibration folders
 need to be shared. Dependencies: NumPy, Pillow, and SciPy if smoothing.
 
 ## Calibration
