@@ -1,4 +1,4 @@
-"""Non-interactive FX10/FX17 transmission pipeline based on MATLAB S03."""
+"""Non-interactive FX10/FX17 transmission and reflectance conversion (MATLAB S02/S03)."""
 from pathlib import Path
 import argparse
 from contextlib import ExitStack
@@ -441,7 +441,7 @@ def process_measurement(row, output_dir, calibration, response, ref_config, ref_
                         stripe_column, x_range, y_range, wavelength_range, datatype,
                         apply_savgol, frame_len, degree, overwrite=False, calibration_file="", response_file=None,
                         split_points=None, split_axis="X", reference_failure=None, messages=None,
-                        preset_points=None):
+                        preset_points=None, reflectance=False):
     folder, config = row["measurement"], row["config"]
     if config is None:
         raise ValueError(f"No valid acquisition XML for {folder}")
@@ -452,11 +452,15 @@ def process_measurement(row, output_dir, calibration, response, ref_config, ref_
     if not np.all(np.diff(bands) == 1):
         raise ValueError("Wavelength selection is not contiguous")
     reasons = [reference_failure] if reference_failure else []
-    if response is None and not reasons:
+    if not reflectance and response is None and not reasons:
         reasons.append("Missing bare-light response")
     elif response is not None and not np.any(np.isfinite(response[bands])):
         reasons.append("No usable bare-light response within the selected wavelength range")
     dark_path = row["dark"][0] if row["dark"] else None
+    white_path = row["white"][0] if row["white"] else None
+    white_config = white = None
+    if reflectance and white_path is None:
+        reasons.append("No compatible sample white reference")
     dark_config = None
     dark = None
     if dark_path is None:
@@ -467,6 +471,16 @@ def process_measurement(row, output_dir, calibration, response, ref_config, ref_
             dark = dark_image(dark_path) * scale(config, dark_config)
         except (FileNotFoundError, ReferenceUnavailable) as exc:
             reasons.append(f"Sample dark unavailable: {exc}")
+        except (OSError, ValueError, KeyError, ET.ParseError) as exc:
+            if not reflectance:
+                raise
+            reasons.append(f"Sample dark unavailable: {exc}")
+    if reflectance and not reasons:
+        try:
+            white_config = read_config(white_path)
+            white = dark_image(white_path) * scale(config, white_config)
+        except (OSError, ValueError, KeyError, ET.ParseError) as exc:
+            reasons.append(f"Sample white unavailable: {exc}")
     files = file_list(folder)
     ys = resolve_range(y_range, len(files))
     files = files[ys]
@@ -474,6 +488,11 @@ def process_measurement(row, output_dir, calibration, response, ref_config, ref_
     shape = read_frame(files[0], offset).shape
     if shape[1] != len(wl):
         raise ValueError("Sample frame/calibration band mismatch")
+    if reflectance and not reasons:
+        if dark.shape != shape or white.shape != shape:
+            reasons.append("Sample/reference frame shape mismatch")
+        elif not np.any(np.isfinite(white - dark) & ((white - dark) != 0)):
+            reasons.append("White minus dark has no usable signal")
     raw_dn = bool(reasons)
     if raw_dn:
         warning = f"WARNING: {folder.name}: {'; '.join(reasons)}. Exported raw DN (white=1, dark=0)."
@@ -487,7 +506,7 @@ def process_measurement(row, output_dir, calibration, response, ref_config, ref_
     else:
         if dark.shape != shape:
             raise ValueError("Sample/dark shape mismatch")
-        divisor = response[bands] * scale(config, ref_config)
+        divisor = (white - dark) if reflectance else response[bands] * scale(config, ref_config)
     requested_frame_len = frame_len
     if apply_savgol and frame_len > len(bands):
         frame_len = len(bands) if len(bands) % 2 else len(bands)-1
@@ -500,7 +519,7 @@ def process_measurement(row, output_dir, calibration, response, ref_config, ref_
         if messages is not None:
             messages.append(warning)
     xs = resolve_range(x_range, shape[0])
-    factor = 1e7 if datatype == "int16" else 1
+    factor = (1e4 if reflectance else 1e7) if datatype == "int16" else 1
     if preset_points is not None:
         # Presets are original camera X coordinates, not cropped indices.
         split_points = [point - xs.start for point in preset_points]
@@ -524,8 +543,8 @@ def process_measurement(row, output_dir, calibration, response, ref_config, ref_
                 "Xrange": f"[{xs.start+1} {xs.stop}]", "Yrange": f"[{ys.start+1} {ys.stop}]",
                 "Lrange": f"[{bands[0]+1} {bands[-1]+1}]",
                 "bare_light": str(ref_path) if not raw_dn else "", "bare_light_column": stripe_column if not raw_dn else "",
-                "responseScale": scale(config, ref_config) if not raw_dn else 1,
-                "normalization_status": "raw_dn" if raw_dn else "transmittance",
+                "responseScale": scale(config, ref_config) if not raw_dn and not reflectance else 1,
+                "normalization_status": "raw_dn" if raw_dn else ("reflectance" if reflectance else "transmittance"),
                 "data_units": "DN" if raw_dn else "fraction",
                 "reflectance_scale_factor": factor,
                 "data_ignore_value": -32768 if datatype == "int16" else "NaN",
@@ -535,6 +554,11 @@ def process_measurement(row, output_dir, calibration, response, ref_config, ref_
                 "native_spectral_bands": len(wl)}
     if raw_dn:
         metadata.update(reference_warning="; ".join(reasons), white=1, dark=0)
+    elif reflectance:
+        metadata.update(pathW=str(white_path), WIC=1,
+                        expW=white_config["ExposureTime"], gainW=white_config["Gain"],
+                        expDW=dark_config["ExposureTime"], gainDW=dark_config["Gain"],
+                        pathDW=str(dark_path))
     else:
         metadata["bare_light_exposure"] = ref_config["ExposureTime"]
         metadata["bare_light_gain"] = ref_config["Gain"]
@@ -552,6 +576,11 @@ def process_measurement(row, output_dir, calibration, response, ref_config, ref_
                     raise ValueError(f"Inconsistent sample frame shape: {file}")
                 if raw_dn:
                     a = frame[xs][:, bands]
+                elif reflectance:
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        a = (frame[xs][:, bands] - dark[xs][:, bands]) / divisor[xs][:, bands]
+                    a[divisor[xs][:, bands] == 0] = np.nan
+                    a = np.maximum(a, -2)  # S02 clips the ratio, not the numerator
                 else:
                     a = np.maximum(frame[xs][:, bands] - dark[xs][:, bands], -2)
                     with np.errstate(divide="ignore", invalid="ignore"):
@@ -792,6 +821,59 @@ def run_measurement(measurement_folder, sensor=None, output_dir=None, **options)
     return run_sensor(sensor, folder.parent, destination, measurements=[folder.name], **options)
 
 
+def run_reflectance(measurement_folder, sensor="", output_dir="", *,
+                    calibration_root=None, x_range=None, y_range=None,
+                    split_points=None, apply_savgol=True, datatype="int16",
+                    overwrite=False, messages=None):
+    """S02 reflectance with local white/dark references and native calibration.
+
+    None uses the camera's preset X splits; [] disables splitting.
+    Unlike transmission, all native wavelengths are retained.
+    """
+    folder = Path(measurement_folder).resolve()
+    if not folder.is_dir():
+        raise FileNotFoundError(f"Measurement folder not found: {folder}")
+    if is_ref(folder):
+        raise ValueError(f"Expected a sample measurement, not a reference: {folder}")
+    config = read_config(folder)
+    if sensor is None or not str(sensor).strip():
+        candidates = [name for name in SENSOR_PROFILES if name in config["model"].upper()]
+        if len(candidates) != 1:
+            raise ValueError("Cannot determine sensor; supply FX10 or FX17")
+        sensor = candidates[0]
+    sensor, profile, _ = sensor_profile(sensor)
+    if any(other in config["model"].upper() for other in SENSOR_PROFILES if other != sensor):
+        raise ValueError(f"Measurement does not match sensor {sensor}")
+    if datatype not in ("int16", "single"):
+        raise ValueError("datatype must be int16 or single")
+    destination = (Path(output_dir) if output_dir else folder.parent / "ENVI").resolve()
+    if destination in (folder, folder.parent):
+        raise ValueError("Choose an output directory separate from the raw data")
+    calibration_path, calibration = calibration_for_capture(sensor, folder, calibration_root)
+    row = match_references(folder.parent, [folder.name], closest=True,
+                           exclude_refs=("Testei",))[0]
+    destination.mkdir(parents=True, exist_ok=True)
+    return process_measurement(
+        row, destination, calibration, None, None, None, None,
+        profile["x_range"] if x_range is None else x_range,
+        profile["y_range"] if y_range is None else y_range,
+        (-math.inf, math.inf), datatype, apply_savgol, 11, 2,
+        overwrite=overwrite, calibration_file=calibration_path,
+        split_points=split_points, split_axis="X", messages=messages,
+        preset_points=profile["split_points"] if split_points is None else None,
+        reflectance=True)
+
+
+def labview_convert_reflectance(measurement_folder, sensor="", output_dir=""):
+    """LabVIEW: three strings -> (Boolean, String) with HDR paths or error."""
+    try:
+        messages = []
+        paths = run_reflectance(measurement_folder, sensor, output_dir, messages=messages)
+        return True, "\n".join(messages + [str(p) for p in paths])
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+
+
 def labview_convert_measurement(measurement_folder, sensor="", output_dir=""):
     """Convert the latest acquisition; return success and newline-separated HDR paths."""
     try:
@@ -845,6 +927,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
 
 

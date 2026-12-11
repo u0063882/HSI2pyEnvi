@@ -282,3 +282,40 @@ by the automatic WLS selection.
 
 
 
+
+
+## Reflectance conversion (MATLAB S02, LabVIEW)
+
+Use the same `hsi2pyenvi.py` Python module, but select function
+`labview_convert_reflectance` in the Python Node instead of
+`labview_convert_measurement`. The three input strings and output cluster
+(Boolean, String) are unchanged:
+
+```python
+labview_convert_reflectance(measurement_folder, sensor, output_dir)
+```
+
+The measurement folder contains the sample PNG/TIFF frames and acquisition XML.
+Matching DarkRef* and WhiteRef* folders are searched beside the measurement or
+inside it. References must match the camera settings (including gain, exposure
+and binning); the closest matching references in XML creation time are used.
+The Testei references are excluded, as in S02. The first reference frame is
+discarded and outlier frames rejected before averaging. Reflectance is computed
+pixel by pixel as (sample - dark) / (white - dark), clipped below -2, smoothed
+with Savitzky-Golay (11 bands, degree 2), and exported as BIP ENVI int16 with
+scale 10000 and ignore value -32768. Zero denominators are invalid; values
+outside the int16 range are clipped with a warning. All native wavelengths
+are retained; spectral binning calibration is automatic. No response.npz or
+prerun is required.
+
+For live use, the full spatial field and existing camera X split presets
+are used (FX10: 350, 750; FX17: 200, 420), rather than S02's historical X crop
+250–750. For an exact S02-style spatial crop, call Python directly:
+`run_reflectance(folder, "FX10", output_dir, x_range=(250, 750), split_points=[])`.
+An empty output directory string defaults to a sibling ENVI directory,
+created automatically. Missing/unusable white or dark references produce
+unmodified float32 DN cubes and a WARNING message with success=True.
+Actual processing errors return False and an error message.
+
+To test without LabVIEW, edit the three settings at the top of
+`run_reflectance.py` and run it in VS Code. No new dependencies.
