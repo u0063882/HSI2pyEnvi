@@ -308,9 +308,11 @@ outside the int16 range are clipped with a warning. All native wavelengths
 are retained; spectral binning calibration is automatic. No response.npz or
 prerun is required.
 
-For live use, the full spatial field and existing camera X split presets
-are used (FX10: 350, 750; FX17: 200, 420), rather than S02's historical X crop
-250–750. For an exact S02-style spatial crop, call Python directly:
+For live reflectance, the full spatial field is retained without splitting,
+rather than S02's historical X crop 250–750. Optional X splitting is available
+in Python with `split_points=[350, 750]` (FX10) or `split_points=[200, 420]`
+(FX17); one cut produces two pieces. None or [] produces one cube.
+Transmission defaults are unchanged. For an exact S02-style spatial crop, call Python directly:
 `run_reflectance(folder, "FX10", output_dir, x_range=(250, 750), split_points=[])`.
 An empty output directory string defaults to a sibling ENVI directory,
 created automatically. Missing/unusable white or dark references produce

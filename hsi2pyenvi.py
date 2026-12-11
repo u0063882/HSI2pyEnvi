@@ -827,7 +827,7 @@ def run_reflectance(measurement_folder, sensor="", output_dir="", *,
                     overwrite=False, messages=None):
     """S02 reflectance with local white/dark references and native calibration.
 
-    None uses the camera's preset X splits; [] disables splitting.
+    None or [] disables splitting; specify one or two X cut indices.
     Unlike transmission, all native wavelengths are retained.
     """
     folder = Path(measurement_folder).resolve()
@@ -860,7 +860,6 @@ def run_reflectance(measurement_folder, sensor="", output_dir="", *,
         (-math.inf, math.inf), datatype, apply_savgol, 11, 2,
         overwrite=overwrite, calibration_file=calibration_path,
         split_points=split_points, split_axis="X", messages=messages,
-        preset_points=profile["split_points"] if split_points is None else None,
         reflectance=True)
 
 

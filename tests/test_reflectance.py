@@ -43,8 +43,13 @@ class ReflectanceTests(unittest.TestCase):
                     patch.dict(SENSOR_PROFILES["FX10"], {"split_points": [2, 4]}):
                 ok, msg = labview_convert_reflectance(str(folder), "FX10", str(out))
                 self.assertTrue(ok, msg)
+                hdr = out / "TA0.hdr"
+                self.assertIn("samples = 6", hdr.read_text())
+                np.testing.assert_array_equal(np.fromfile(hdr.with_suffix(".dat"), dtype="<i2"), 2500)
+                split_out = root / "split"
+                run_reflectance(folder, "FX10", split_out, split_points=[2, 4])
                 for i in range(1, 4):
-                    hdr = out / f"TA0_{i}.hdr"
+                    hdr = split_out / f"TA0_{i}.hdr"
                     self.assertIn("normalization_status: reflectance", hdr.read_text())
                     self.assertIn("reflectance scale factor = 10000.0", hdr.read_text())
                     self.assertIn("bands = 11", hdr.read_text())
@@ -62,10 +67,10 @@ class ReflectanceTests(unittest.TestCase):
                                                           str(root / "raw"))
                 self.assertTrue(ok, msg)
                 self.assertIn("WARNING:", msg)
-                hdr = root / "raw" / "TA0_1.hdr"
+                hdr = root / "raw" / "TA0.hdr"
                 self.assertIn("normalization_status: raw_dn", hdr.read_text())
-                raw = np.fromfile(hdr.with_suffix(".dat"), dtype="<f4").reshape(3,2,11)
-                np.testing.assert_array_equal(raw, np.broadcast_to(sample[:, :2].T, raw.shape))
+                raw = np.fromfile(hdr.with_suffix(".dat"), dtype="<f4").reshape(3,6,11)
+                np.testing.assert_array_equal(raw, np.broadcast_to(sample.T, raw.shape))
                 self.assertFalse(labview_convert_reflectance(str(root / "missing"))[0])
 
 
