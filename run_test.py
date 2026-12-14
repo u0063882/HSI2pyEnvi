@@ -1,7 +1,6 @@
 """Run an FX10/FX17 conversion directly from VS Code (F5 or Ctrl+F5)."""
 from pathlib import Path
 
-from hsi2pyenvi import sensor_profile, prepare_response, run_sensor, ReferenceUnavailable, calibration_for_capture, response_location, mark_response_failure
 
 
 # ============================================================
@@ -36,7 +35,23 @@ OVERWRITE_ENVI = False
 # Splitting is configured in SENSOR_PROFILES in hsi2pyenvi.py.
 
 
+def run_test(measurement_folder, sensor="", output_dir=""):
+    """Return one multiline string showing the values received from LabVIEW."""
+    arguments = (
+        ("measurement_folder", measurement_folder),
+        ("sensor", sensor),
+        ("output_dir", output_dir),
+    )
+    lines = ["Python arguments received by run_test"]
+    for index, (name, value) in enumerate(arguments, start=1):
+        lines.append(f"{index}. {name} ({type(value).__name__}) = {value!r}")
+    return "\n".join(lines)
+
+
 def main():
+    # Keep the argument diagnostic importable without conversion dependencies.
+    from hsi2pyenvi import sensor_profile, prepare_response, run_sensor, ReferenceUnavailable, calibration_for_capture, response_location, mark_response_failure
+
     sensor, _, ref_folder = sensor_profile(SENSOR)
     calibration_path, _ = calibration_for_capture(sensor, MEASUREMENT)
     response_file = response_location(sensor, ref_folder, calibration_path)
@@ -74,7 +89,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
-
-

@@ -405,6 +405,17 @@ C:\Python310\python.exe run_transmission.py "D:\SessionFolder\FX10\TA0" --sensor
 Exit code 0 means success; 1 means failure. The Python Node is preferred
 if the caller needs the Boolean/String cluster directly.
 
+### Inspect arguments from LabVIEW
+
+Point a diagnostic Python Node at `run_test.py` and select the function
+`run_test`. Wire the same positional inputs as for either conversion function:
+`measurement_folder`, `sensor`, and optionally `output_dir`. Configure the
+return type as a **String** and wire it to a One Button Dialog. The message
+lists the argument names, Python types, and values. Quotes and escapes make
+empty strings, whitespace, and line breaks visible. A doubled backslash in the
+display represents one backslash in the received path. Omitted optional inputs
+appear with their default value, `''`. This function only formats the inputs.
+
 ## LabVIEW 2024 Q1
 
 For **batch transmission** only, use Open Python Session (3.10), then Python Node with module path
