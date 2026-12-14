@@ -410,7 +410,9 @@ if the caller needs the Boolean/String cluster directly.
 Keep the Python Node module path set to `hsi2pyenvi.py` and select the function
 `run_test`. Wire the same positional inputs as for either conversion function:
 `measurement_folder`, `sensor`, and optionally `output_dir`. Configure the
-return type as a **String** and wire it to a One Button Dialog. The message
+return type as the same **Boolean, String** cluster used by the converters.
+Unbundle the String and wire it to a One Button Dialog. The Boolean is True
+when the diagnostic returns. The message
 lists the argument names, Python types, and values. Quotes and escapes make
 empty strings, whitespace, and line breaks visible. A doubled backslash in the
 display represents one backslash in the received path. Omitted optional inputs

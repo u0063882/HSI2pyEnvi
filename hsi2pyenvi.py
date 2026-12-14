@@ -876,7 +876,7 @@ def run_reflectance(measurement_folder, sensor="", output_dir="", *,
 
 
 def run_test(measurement_folder, sensor="", output_dir=""):
-    """Return one multiline string showing the values received from LabVIEW."""
+    """Return (True, argument report) using the converter return format."""
     arguments = (
         ("measurement_folder", measurement_folder),
         ("sensor", sensor),
@@ -885,7 +885,7 @@ def run_test(measurement_folder, sensor="", output_dir=""):
     lines = ["Python arguments received by run_test"]
     for index, (name, value) in enumerate(arguments, start=1):
         lines.append(f"{index}. {name} ({type(value).__name__}) = {value!r}")
-    return "\n".join(lines)
+    return True, "\n".join(lines)
 
 
 def labview_convert_reflectance(measurement_folder, sensor="", output_dir=""):
