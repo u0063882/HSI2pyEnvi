@@ -36,16 +36,10 @@ OVERWRITE_ENVI = False
 
 
 def run_test(measurement_folder, sensor="", output_dir=""):
-    """Return one multiline string showing the values received from LabVIEW."""
-    arguments = (
-        ("measurement_folder", measurement_folder),
-        ("sensor", sensor),
-        ("output_dir", output_dir),
-    )
-    lines = ["Python arguments received by run_test"]
-    for index, (name, value) in enumerate(arguments, start=1):
-        lines.append(f"{index}. {name} ({type(value).__name__}) = {value!r}")
-    return "\n".join(lines)
+    """Forward older diagnostic calls to the shared LabVIEW module."""
+    from hsi2pyenvi import run_test as inspect_arguments
+
+    return inspect_arguments(measurement_folder, sensor, output_dir)
 
 
 def main():

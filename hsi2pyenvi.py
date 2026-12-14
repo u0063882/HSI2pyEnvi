@@ -875,6 +875,19 @@ def run_reflectance(measurement_folder, sensor="", output_dir="", *,
         reflectance=True)
 
 
+def run_test(measurement_folder, sensor="", output_dir=""):
+    """Return one multiline string showing the values received from LabVIEW."""
+    arguments = (
+        ("measurement_folder", measurement_folder),
+        ("sensor", sensor),
+        ("output_dir", output_dir),
+    )
+    lines = ["Python arguments received by run_test"]
+    for index, (name, value) in enumerate(arguments, start=1):
+        lines.append(f"{index}. {name} ({type(value).__name__}) = {value!r}")
+    return "\n".join(lines)
+
+
 def labview_convert_reflectance(measurement_folder, sensor="", output_dir=""):
     """LabVIEW: measurement folder, sensor -> (Boolean, String); output optional."""
     try:
@@ -938,10 +951,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
-
-
-
-
-

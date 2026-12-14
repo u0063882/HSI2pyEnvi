@@ -407,7 +407,7 @@ if the caller needs the Boolean/String cluster directly.
 
 ### Inspect arguments from LabVIEW
 
-Point a diagnostic Python Node at `run_test.py` and select the function
+Keep the Python Node module path set to `hsi2pyenvi.py` and select the function
 `run_test`. Wire the same positional inputs as for either conversion function:
 `measurement_folder`, `sensor`, and optionally `output_dir`. Configure the
 return type as a **String** and wire it to a One Button Dialog. The message
