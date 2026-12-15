@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>exploreHC2 · ENVI viewer</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f4;color:#152e32;font:15px/1.5 system-ui,sans-serif}header,main{max-width:1450px;margin:auto;padding:20px clamp(16px,3vw,46px)}header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #cad4d2}h1,h2,p{margin:0}h1{font-size:24px;letter-spacing:-1px}h1 small{font-size:14px;font-weight:450;letter-spacing:0;color:#52686b;margin-left:10px}h2{font-size:17px}button,select{background:white;color:inherit;border:1px solid #b6c7c5;border-radius:6px;padding:7px 10px;font:inherit;cursor:pointer}button:disabled{opacity:.45;cursor:default}#open{background:#17665f;color:white;border:0;padding:10px 18px;font-weight:650}#status{margin-bottom:18px;color:#425e61;overflow-wrap:anywhere}.layout{display:grid;grid-template-columns:1.15fr 1fr;gap:18px}.card{background:white;border:1px solid #ced8d6;border-radius:10px;overflow:hidden;min-width:0}.bar,.foot{padding:14px 18px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}.bar{justify-content:space-between}.foot{border-top:1px solid #e0e6e5}#stage{height:clamp(320px,57vh,680px);background:#152527;display:grid;place-items:center;position:relative}#empty{color:#d1dfdd;text-align:center;padding:20px}#scene{position:relative;line-height:0;touch-action:none;cursor:crosshair}#scene canvas{width:100%;height:100%;image-rendering:pixelated}#overlay{position:absolute;inset:0}#slider{flex:1;min-width:70px;accent-color:#17665f}#chart{display:block;width:100%;height:auto}.sub{color:#546c6d;font-size:13px}.legend{padding:0 18px 14px;max-height:200px;overflow:auto}.entry{display:flex;align-items:center;gap:8px;margin:6px 0}.entry i{width:12px;height:4px}.entry button{margin-left:auto;font-size:12px;padding:2px 6px}details{margin-top:16px}summary{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}body.drag #stage{outline:3px dashed #37af9b;outline-offset:-6px}@media(max-width:850px){.layout{grid-template-columns:1fr}#stage{height:45vh}h1 small{display:block;margin:0}}
+[hidden]{display:none!important}.entry.active{background:#e8f2f0}.entry{padding:3px 6px;border-radius:4px}#channels select{max-width:145px}
+</style>
+<header><h1>exploreHC2 <small>ENVI cube viewer</small></h1><div><button id="folderButton">Open folder…</button> <select hidden id="folderCube" aria-label="Cube in folder"></select> <button id="open">Open cube…</button><input id="files" type="file" multiple hidden><input id="folder" type="file" webkitdirectory multiple hidden></div></header>
+<main><p id="status" role="status">Open a folder for automatic pairing, or select a header, binary, or both.</p>
+<div class="layout"><section class="card"><div class="bar"><h2>Cube image</h2><span id="bandLabel" class="sub"></span></div>
+<div id="stage"><div id="empty">Open a cube to browse its bands</div><div id="scene" hidden><canvas id="raster"></canvas><canvas id="overlay"></canvas></div></div>
+<div class="foot"><button id="prev" aria-label="Previous band" disabled>‹</button><input id="slider" aria-label="Band" type="range" min="1" max="1" value="1" disabled><button id="next" aria-label="Next band" disabled>›</button></div>
+<div class="foot"><label>Color view <select id="palette"><option>Grayscale</option><option>Viridis</option><option>Inferno</option><option>Turbo</option><option>Blue–white–red</option><option>RGB composite</option></select></label><label><input id="norm" type="checkbox" disabled> <span id="normLabel" title="Full L2 normalization (α = 1). Images use the cube mean norm. Each plotted selection uses its own mean norm.">scatter corr. L2</span></label><span id="normStatus" class="sub" role="status"></span><label>Image contrast <select id="contrast"><option>2–98%</option><option>Full range</option></select></label><span class="sub" id="limits"></span></div><div class="foot" id="channels" hidden><label>R <select id="red"></select></label><label>G <select id="green"></select></label><label>B <select id="blue"></select></label></div></section>
+<section class="card"><div class="bar"><h2>Spectra</h2><select id="mode" aria-label="Selection tool"><option>Point</option><option>Rectangle mean</option></select></div>
+<div class="bar sub" id="hint">Click a pixel or drag a rectangle with the selected tool. Drag a selection to move it, or drag a rectangle corner to resize. Press Delete to remove the selected item. Hold Shift to draw over a selection.</div><svg id="chart" viewBox="0 0 540 310" aria-label="Spectral profiles"></svg><div class="legend" id="legend"></div>
+<div class="foot"><label><input type="checkbox" id="spread" checked> Region spread (P10–P90)</label><button id="csv" disabled>Export CSV</button><button id="clear" disabled>Clear selections</button></div></section></div>
+<details hidden id="details"><summary>ENVI header</summary><pre id="metadata"></pre></details></main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const types={1:['getUint8',1],2:['getInt16',2],3:['getInt32',4],4:['getFloat32',4],5:['getFloat64',8],12:['getUint16',2],13:['getUint32',4]};
+const colors=['#06796d','#c35828','#6056b4','#ad3770','#4073a4','#83660f'];
+let active=null;
+let cube=null, profiles=[], serial=0, opening=0, drag=null, loading=false;
+function parseHeader(text){
+  if(!/^\s*ENVI\s*$/im.test(text)) throw Error('Expected an ENVI header.');
+  const fields={};
+  for(const m of text.matchAll(/^\s*([\w][\w -]*?)\s*=\s*(\{[^}]*\}|[^\r\n]*)/gm))
+    fields[m[1].trim().toLowerCase()]=m[2].trim().replace(/^\{|\}$/g,'').trim();
+  function integer(key,min,fallback){
+    const value=Number(fields[key]??fallback);
+    if(!Number.isSafeInteger(value)||value<min) throw Error('Invalid header field: '+key);
+    return value;
+  }
+  function metadata(key,allowNaN=false){
+    const pattern=key.replaceAll(' ','[ _]');
+    const match=(fields.description||'').match(new RegExp('(?:^|\\|)\\s*'+pattern+'\\s*:\\s*([^|]+)','i'));
+    const raw=fields[key]??fields[key.replaceAll(' ','_')]??match?.[1];
+    if(raw===undefined)return null;
+    const token=raw.trim();
+    if(allowNaN&&/^nan$/i.test(token))return NaN;
+    const value=Number(token);
+    if(!token||!Number.isFinite(value))throw Error('Invalid '+key);
+    return value;
+  }
+  const w=integer('samples',1),h=integer('lines',1),n=integer('bands',1);
+  const typeCode=integer('data type',1),type=types[typeCode],order=integer('byte order',0,0),offset=integer('header offset',0,0);
+  const layout=(fields.interleave||'').toLowerCase();
+  if(!type||order>1||!['bsq','bil','bip'].includes(layout))throw Error('Unsupported ENVI type, byte order or interleave.');
+  const scale=metadata('reflectance scale factor')??1;
+  const ignoreValue=metadata('data ignore value',true);
+  // Compare a finite Float32 sentinel in its stored precision.
+  const ignore=typeCode===4&&ignoreValue!==null?Math.fround(ignoreValue):ignoreValue;
+  if(scale<=0)throw Error('Invalid reflectance scale factor.');
+  const wl=fields.wavelength?.split(/[,\s]+/).map(Number);
+  if(wl&&(wl.length!==n||!wl.every(Number.isFinite)))throw Error('Wavelength list does not match the band count.');
+  return {w,h,n,type,typeCode,offset,little:order===0,layout,scale,ignore,wl,unit:fields['wavelength units']||'',expected:offset+w*h*n*type[1]};
+}
+function reader(c,buffer){
+  const view=new DataView(buffer),[method,size]=c.type;
+  const row=c.layout==='bsq'?c.w:c.w*c.n, column=c.layout==='bip'?c.n:1;
+  const band=c.layout==='bsq'?c.w*c.h:c.layout==='bil'?c.w:1;
+  return (x,y,b)=>{
+    const v=view[method](size*(y*row+x*column+b*band),c.little);
+    return v===c.ignore||!Number.isFinite(v)?NaN:v/c.scale;
+  };
+}
+async function openFiles(files){
+  const token=++opening;loading=true;drag=null;
+  try{
+    const hdr=files.filter(f=>/\.hdr$/i.test(f.name)),bin=files.filter(f=>!/\.hdr$/i.test(f.name));
+    if(hdr.length!==1||bin.length!==1)throw Error('Select one .hdr and its matching uncompressed binary file together.');
+    const text=await hdr[0].text(),c=parseHeader(text);
+    if(!Number.isSafeInteger(c.expected)||bin[0].size<c.expected)throw Error('Binary file is too short. Header requires '+c.expected.toLocaleString()+' bytes.');
+    if(token!==opening)return;
+    $('status').textContent='Reading '+bin[0].name+'…';
+    const buffer=await bin[0].slice(c.offset,c.expected).arrayBuffer();
+    if(token!==opening)return;
+    c.raw=reader(c,buffer);c.get=c.raw;normJob++;$('norm').checked=false;$('norm').disabled=false;$('normStatus').textContent='';c.name=hdr[0].name.replace(/\.hdr$/i,'');
+    cube=c;profiles=[];serial=0;active=null;setupChannels(c);
+    for(const id of ['raster','overlay']){$(id).width=c.w;$(id).height=c.h}
+    $('empty').hidden=true;$('scene').hidden=false;$('slider').disabled=false;
+    $('slider').max=c.n;$('slider').value=Math.ceil(c.n/2);
+    $('metadata').textContent=text;$('details').hidden=false;
+    $('status').textContent=c.name+'  ·  '+c.w+' × '+c.h+' pixels  ·  '+c.n+' bands  ·  '+c.layout.toUpperCase()+'  ·  '+({2:'int16',4:'float32'}[c.typeCode]||'ENVI type '+c.typeCode)+'  ·  scale '+c.scale;
+    fit();render();list();
+  }catch(e){if(token===opening)$('status').textContent='Could not open cube. '+e.message}
+  finally{if(token===opening)loading=false}
+}
+function fit(){
+  if(!cube)return;
+  const s=Math.min($('stage').clientWidth/cube.w,$('stage').clientHeight/cube.h);
+  $('scene').style.width=cube.w*s+'px';$('scene').style.height=cube.h*s+'px';
+}
+new ResizeObserver(fit).observe($('stage'));
+const fmt=v=>Number(v.toPrecision(5)).toString();
+// Linear interpolation between color stops keeps each display palette self-contained.
+const stops={
+  Grayscale:['000000','ffffff'],
+  Viridis:['440154','46327e','365c8d','277f8e','1fa187','4ac16d','a0da39','fde725'],
+  Inferno:['000004','280b53','65156e','9f2a63','d44842','f57d15','fac228','fcffa4'],
+  Turbo:['30123b','4662d7','28bbec','32f298','a4fc3c','f8ba38','e34913','7a0403'],
+  'Blue–white–red':['2166ac','92c5de','f7f7f7','f4a582','b2182b']
+};
+const palettes=Object.fromEntries(Object.entries(stops).map(([name,hex])=>{
+  const colors=hex.map(h=>[0,2,4].map(i=>parseInt(h.slice(i,i+2),16)));
+  const lut=Array.from({length:256},(_,i)=>{
+    const t=i*(colors.length-1)/255,k=Math.min(Math.floor(t),colors.length-2);
+    return colors[k].map((v,j)=>Math.round(v+(colors[k+1][j]-v)*(t-k)));
+  });
+  return [name,lut];
+}));
+const channelIds=['red','green','blue'];
+function setupChannels(c){
+  const nmFactor=/^(micro|µm|μm|um)/i.test(c.unit)?1000:/^(nano|nm)/i.test(c.unit)?1:null;
+  channelIds.forEach((id,j)=>{
+    const el=$(id);el.replaceChildren();
+    for(let i=0;i<c.n;i++)el.add(new Option((i+1)+(c.wl?' · '+fmt(c.wl[i]):''),i));
+    const target=[650,550,450][j];
+    const visible=c.wl&&nmFactor&&Math.min(...c.wl)*nmFactor<=target&&Math.max(...c.wl)*nmFactor>=target;
+    el.selectedIndex=visible?c.wl.reduce((best,v,i)=>Math.abs(v*nmFactor-target)<Math.abs(c.wl[best]*nmFactor-target)?i:best,0):Math.round((c.n-1)*[.8,.5,.2][j]);
+  });
+}
+function displayRange(b){
+  const {w,h,get}=cube, sample=[],stride=Math.max(1,Math.floor(w*h/30000));
+  let low=Infinity,high=-Infinity;
+  for(let i=0;i<w*h;i++){const v=get(i%w,Math.floor(i/w),b);if(Number.isFinite(v)){low=Math.min(low,v);high=Math.max(high,v);if(i%stride===0)sample.push(v)}}
+  if($('contrast').selectedIndex===0&&sample.length>1){
+    sample.sort((a,b)=>a-b);const a=sample[Math.floor(.02*(sample.length-1))],z=sample[Math.ceil(.98*(sample.length-1))];if(z>a)return [a,z];
+  }
+  return [low,high];
+}
+const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
+function intensity(v,[lo,hi]){return hi===lo?127:clamp(Math.round(255*(v-lo)/(hi-lo)),0,255)}
+function render(){
+  const rgb=$('palette').value==='RGB composite';$('channels').hidden=!rgb;
+  if(!cube)return;
+  const {w,h,n,wl,unit,get}=cube,b=+$('slider').value-1;
+  $('prev').disabled=b===0;$('next').disabled=b===n-1;
+  $('bandLabel').textContent=(rgb?'Spectrum cursor · ':'')+'Band '+(b+1)+' / '+n+(wl?'  ·  '+fmt(wl[b])+' '+unit:'');
+  const bands=rgb?channelIds.map(id=>+$(id).value):[b],ranges=bands.map(displayRange);
+  const lut=palettes[$('palette').value];
+  const ctx=$('raster').getContext('2d'),img=ctx.createImageData(w,h);
+  for(let i=0;i<w*h;i++){
+    const x=i%w,y=Math.floor(i/w),k=i*4;
+    if(rgb){
+      let valid=true;
+      for(let j=0;j<3;j++){const v=get(x,y,bands[j]);if(!Number.isFinite(v))valid=false;img.data[k+j]=intensity(v,ranges[j])}
+      img.data[k+3]=valid?255:0;
+    }else{
+      const v=get(x,y,b);
+      if(Number.isFinite(v)){img.data.set(lut[intensity(v,ranges[0])],k);img.data[k+3]=255}
+    }
+  }
+  ctx.putImageData(img,0,0);
+  $('limits').textContent=rgb?'Each channel stretched independently':Number.isFinite(ranges[0][0])?ranges[0].map(fmt).join(' to '):'No valid pixels';
+  marks();plot();
+}
+function corners(p){return [[p.x,p.y],[p.x2,p.y],[p.x,p.y2],[p.x2,p.y2]]}
+function imageUnit(){return cube.w/($('scene').getBoundingClientRect().width||cube.w)}
+function marks(){
+  if(!cube)return;
+  const cv=$('overlay'),ctx=cv.getContext('2d');ctx.clearRect(0,0,cv.width,cv.height);
+  const u=imageUnit();
+  const items=profiles.filter(p=>p.id!==drag?.draft.id);
+  if(drag)items.push(drag.draft);
+  for(const p of items){
+    ctx.strokeStyle=p.color;ctx.lineWidth=(p.id===active?2.6:1.8)*u;ctx.beginPath();
+    if(p.point){ctx.arc(p.x+.5,p.y+.5,5*u,0,2*Math.PI)}
+    else{ctx.rect(Math.min(p.x,p.x2),Math.min(p.y,p.y2),Math.abs(p.x-p.x2)+1,Math.abs(p.y-p.y2)+1)}
+    ctx.stroke();
+    if(p.id===active&&!p.point){
+      ctx.fillStyle='white';ctx.lineWidth=u;
+      for(const [x,y] of corners(p)){ctx.fillRect(x+.5-3*u,y+.5-3*u,6*u,6*u);ctx.strokeRect(x+.5-3*u,y+.5-3*u,6*u,6*u)}
+    }
+  }
+}
+function coords(e){const r=$('overlay').getBoundingClientRect();
+  const axis=(v,start,length,n)=>clamp(Math.floor((v-start)*n/length),0,n-1);
+  return [axis(e.clientX,r.left,r.width,cube.w),axis(e.clientY,r.top,r.height,cube.h)];
+}
+function hit(x,y){
+  const tolerance=7*imageUnit();
+  const items=profiles.slice().reverse().sort((a,b)=>Number(b.id===active)-Number(a.id===active));
+  for(const p of items){
+    if(p.point){if(Math.hypot(x-p.x,y-p.y)<=tolerance)return {p,action:'move'};continue}
+    const margin=Math.min(tolerance,Math.max(1,Math.abs(p.x2-p.x)/3),Math.max(1,Math.abs(p.y2-p.y)/3));
+    const corner=corners(p).findIndex(([cx,cy])=>Math.max(Math.abs(x-cx),Math.abs(y-cy))<=margin);
+    if(corner>=0)return {p,action:'resize',corner};
+    if(x>=p.x&&x<=p.x2&&y>=p.y&&y<=p.y2)return {p,action:'move'};
+  }
+}
+function updateDraft(x,y){
+  const {draft:p,source,action,sx,sy,corner}=drag;
+  if(action==='move'){
+    const dx=clamp(x-sx,-source.x,cube.w-1-source.x2),dy=clamp(y-sy,-source.y,cube.h-1-source.y2);
+    p.x=source.x+dx;p.x2=source.x2+dx;p.y=source.y+dy;p.y2=source.y2+dy;
+  }else if(action==='resize'){
+    p[corner%2?'x2':'x']=x;p[corner>=2?'y2':'y']=y;
+  }else if(!p.point){p.x2=x;p.y2=y}
+}
+$('overlay').onpointerdown=e=>{
+  if(e.button!==0||loading||drag)return;
+  const [x,y]=coords(e),target=!e.shiftKey&&hit(x,y),source=target?.p;
+  const draft=source?{...source}:{id:++serial,x,y,x2:x,y2:y,point:$('mode').selectedIndex===0,color:colors[(serial-1)%colors.length]};
+  active=draft.id;drag={draft,source,action:target?.action||'create',corner:target?.corner,sx:x,sy:y,pointer:e.pointerId};
+  $('overlay').focus();e.target.setPointerCapture(e.pointerId);marks();list();
+};
+$('overlay').onpointermove=e=>{
+  const [x,y]=coords(e);
+  if(drag){if(e.pointerId===drag.pointer){updateDraft(x,y);marks()}return}
+  const h=!e.shiftKey&&hit(x,y);
+  e.target.style.cursor=h?.action==='move'?'move':h?.action==='resize'?([0,3].includes(h.corner)?'nwse-resize':'nesw-resize'):'crosshair';
+};
+$('overlay').onpointercancel=e=>{if(drag?.pointer===e.pointerId){active=drag.source?.id??null;drag=null;marks();list()}};
+$('overlay').onpointerup=e=>{
+  if(!drag||drag.pointer!==e.pointerId)return;
+  updateDraft(...coords(e));
+  const {source,draft:p}=drag;drag=null;
+  [p.x,p.x2]=[Math.min(p.x,p.x2),Math.max(p.x,p.x2)];[p.y,p.y2]=[Math.min(p.y,p.y2),Math.max(p.y,p.y2)];
+  if(source&&['x','x2','y','y2'].every(k=>source[k]===p[k])){marks();list();return}
+  p.values=null;p.upper=null;p.lower=null;
+  if(source)profiles[profiles.indexOf(source)]=p;else profiles.push(p);
+  p.label=p.point?'P'+p.id+' ('+(p.x+1)+', '+(p.y+1)+')':'R'+p.id+' ('+(p.x+1)+', '+(p.y+1)+') – ('+(p.x2+1)+', '+(p.y2+1)+')';
+  marks();list();plot();calculateProfile(p);
+};
+async function calculateProfile(p){
+  const c=cube,values=[],lower=[],upper=[];
+  const samples=p.point?null:new Float64Array((p.x2-p.x+1)*(p.y2-p.y+1));
+  // Rescale each pixel spectrum before aggregating the selection.
+  const read=c.normalized?normalizedReader(c,meanNorm(c,p.x,p.y,p.x2,p.y2)):c.raw;
+  let last=performance.now();
+  function percentile(sorted,q){
+    if(!sorted.length)return NaN;
+    const pos=(sorted.length-1)*q,k=Math.floor(pos),f=pos-k;
+    return (1-f)*sorted[k]+f*sorted[Math.ceil(pos)];
+  }
+  for(let b=0;b<c.n;b++){
+    let sum=0,count=0;
+    for(let y=p.y;y<=p.y2;y++)
+      for(let x=p.x;x<=p.x2;x++){
+        const v=read(x,y,b);
+        if(Number.isFinite(v)){if(samples)samples[count]=v;sum+=v;count++}
+      }
+    values.push(count?sum/count:NaN);
+    if(samples){
+      const sorted=samples.subarray(0,count).sort();
+      lower.push(percentile(sorted,.1));upper.push(percentile(sorted,.9));
+    }
+    if(performance.now()-last>25){await new Promise(r=>setTimeout(r,0));if(!profiles.includes(p))return;last=performance.now()}
+  }
+  p.lower=lower;p.upper=upper;p.values=values;list();plot();
+}
+function removeProfile(id){
+  if(drag?.draft.id===id)drag=null;
+  profiles=profiles.filter(p=>p.id!==id);if(active===id)active=null;
+  marks();list();plot();
+}
+$('overlay').tabIndex=0;
+$('overlay').onkeydown=e=>{if(['Delete','Backspace'].includes(e.key)&&active!==null){e.preventDefault();removeProfile(active)}};
+function list(){
+  $('legend').replaceChildren();for(const p of profiles){
+    const row=document.createElement('div'),line=document.createElement('i'),remove=document.createElement('button');
+    row.className='entry'+(p.id===active?' active':'');row.onclick=()=>{active=p.id;marks();list();$('overlay').focus()};line.style.background=p.color;remove.textContent='Remove';
+    remove.onclick=e=>{e.stopPropagation();removeProfile(p.id)};
+    row.append(line,p.label+(p.values?'':' · calculating…'),remove);$('legend').append(row);
+  }
+  $('csv').disabled=!profiles.length||profiles.some(p=>!p.values);$('clear').disabled=!profiles.length;
+}
+const graph={left:78,right:519,top:25,bottom:249};
+function plot(){
+  const svg=$('chart');svg.replaceChildren();
+  function add(tag,attrs,label){const el=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,v);if(label!==undefined)el.textContent=label;svg.append(el)}
+  const {left:L,right:R,top:T,bottom:B}=graph;
+  const axis=cube?.wl??Array.from({length:cube?.n??2},(_,i)=>i+1);
+  const xmin=Math.min(...axis),xmax=Math.max(...axis);
+  const px=v=>xmax===xmin?(L+R)/2:L+(v-xmin)/(xmax-xmin)*(R-L);
+  let min=Infinity,max=-Infinity;
+  for(const p of profiles)for(const series of ($('spread').checked?[p.values,p.lower,p.upper]:[p.values]))for(const v of series||[])if(Number.isFinite(v)){min=Math.min(min,v);max=Math.max(max,v)}
+  const valid=Number.isFinite(min);if(!valid){min=0;max=1}else if(min===max){const pad=Math.abs(min)*.05||.01;min-=pad;max+=pad}
+  const y=v=>B-(v-min)/(max-min)*(B-T);
+  function label(x,y,s,anchor='middle'){add('text',{x,y,'text-anchor':anchor,fill:'#536b6d','font-size':12},s)}
+  for(let i=0;i<=4;i++){
+    const t=i/4;add('line',{x1:L,x2:R,y1:B-t*(B-T),y2:B-t*(B-T),stroke:'#dbe3e1'});
+    if(valid)label(L-8,B-t*(B-T)+4,fmt(min+t*(max-min)),'end');
+    if(cube&&(xmax!==xmin||i===2))label(L+t*(R-L),B+20,fmt(xmin+t*(xmax-xmin)));
+  }
+  label((L+R)/2,297,cube?.wl?'Wavelength'+(cube.unit?' ('+cube.unit+')':''):'Band');
+  label(L,15,cube?.normalized?'Normalized signal':cube?.scale!==1&&cube?'Scaled signal':'Signal','start');
+  if($('spread').checked)for(const p of profiles){
+    if(!p.values||!p.lower?.length)continue;
+    let top=[],bottom=[];
+    function flush(){
+      if(top.length)add('path',{d:'M'+top.concat(bottom.reverse()).join(' L')+' Z',fill:p.color,'fill-opacity':.19});
+      top=[];bottom=[];
+    }
+    for(let i=0;i<axis.length;i++){
+      if(!Number.isFinite(p.lower[i])){flush();continue}
+      top.push(px(axis[i])+' '+y(p.upper[i]));bottom.push(px(axis[i])+' '+y(p.lower[i]));
+    }
+    flush();
+  }
+  if(cube){const pos=px(axis[+$('slider').value-1]);add('line',{x1:pos,x2:pos,y1:T,y2:B,stroke:'#718885','stroke-dasharray':'4 4'})}
+  for(const p of profiles){let d='',pen=false;
+    for(let i=0;i<(p.values?.length||0);i++){const v=p.values[i];if(Number.isFinite(v)){const x=px(axis[i]),yy=y(v);d+=(pen?'L':'M')+x+' '+yy+' ';if(!pen&&!Number.isFinite(p.values[i+1]))add('circle',{cx:x,cy:yy,r:2,fill:p.color});pen=true}else pen=false}
+    add('path',{d,fill:'none',stroke:p.color,'stroke-width':2});
+  }
+  if(!valid)label((L+R)/2,(B+T)/2,profiles.length?'No valid spectrum yet':'Select a point or rectangle on the image');
+}
+$('chart').onclick=e=>{
+  if(!cube)return;
+  const pt=new DOMPoint(e.clientX,e.clientY).matrixTransform($('chart').getScreenCTM().inverse());
+  if(pt.y<graph.top||pt.y>graph.bottom||pt.x<graph.left||pt.x>graph.right)return;
+  const a=cube.wl??Array.from({length:cube.n},(_,i)=>i+1);
+  const target=Math.min(...a)+(pt.x-graph.left)/(graph.right-graph.left)*(Math.max(...a)-Math.min(...a));
+  $('slider').value=1+a.reduce((best,v,i)=>Math.abs(v-target)<Math.abs(a[best]-target)?i:best,0);render();
+};
+$('csv').onclick=()=>{
+  const col=v=>'"'+String(v).replaceAll('"','""')+'"';
+  const columns=profiles.flatMap(p=>p.point||!$('spread').checked?[[p.label,p.values]]:
+    [[p.label+' mean',p.values],[p.label+' P10',p.lower],[p.label+' P90',p.upper]]);
+  const lines=[['Band',...(cube.wl?['Wavelength '+cube.unit]:[]),...columns.map(([label])=>label)].map(col).join(',')];
+  for(let b=0;b<cube.n;b++)lines.push([b+1,...(cube.wl?[cube.wl[b]]:[]),...columns.map(([,series])=>Number.isFinite(series[b])?series[b]:'')].join(','));
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([lines.join('\r\n')],{type:'text/csv'}));a.download=cube.name+(cube.normalized?'_normalized':'')+'_spectra.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+$('clear').onclick=()=>{drag=null;active=null;profiles=[];list();marks();plot()};
+for(const id of ['palette',...channelIds])$(id).onchange=render;
+$('slider').oninput=render;$('contrast').onchange=render;
+for(const [id,delta] of [['prev',-1],['next',1]])$(id).onclick=()=>{$('slider').value=+$('slider').value+delta;render()};
+$('spread').onchange=plot;
+let normJob=0;
+function meanNorm(c,x1,y1,x2,y2){
+  let sum=0,count=0;
+  for(let y=y1;y<=y2;y++)for(let x=x1;x<=x2;x++){
+    const norm=c.denominators[y*c.w+x];
+    if(Number.isFinite(norm)){sum+=norm;count++}
+  }
+  return count?sum/count:NaN;
+}
+function normalizedReader(c,reference){
+  return (x,y,b)=>{
+    const norm=c.denominators[y*c.w+x];
+    const gain=Number.isFinite(norm)&&norm>0?reference/norm:1;
+    return c.raw(x,y,b)*gain;
+  };
+}
+function applySignal(c,normalized){
+  drag=null;c.normalized=normalized;
+  c.get=normalized?normalizedReader(c,c.normScale):c.raw;
+  profiles=profiles.map(p=>({...p,values:null,lower:null,upper:null}));
+  render();list();profiles.forEach(calculateProfile);
+}
+$('norm').onchange=async()=>{
+  const c=cube,job=++normJob;if(!c)return;
+  const enabled=$('norm').checked;
+  if(enabled&&!c.denominators){
+    const den=new Float64Array(c.w*c.h);
+    den.fill(NaN); // Keep all-missing spectra distinct from finite zero spectra.
+    for(let b=0;b<c.n;b++){
+      for(let i=0;i<den.length;i++){
+        const v=c.raw(i%c.w,Math.floor(i/c.w),b);
+        if(Number.isFinite(v))den[i]=(Number.isNaN(den[i])?0:den[i])+v*v;
+      }
+      if(b%4===0){
+        $('normStatus').textContent='Normalizing '+Math.round(100*b/c.n)+'%';
+        await new Promise(r=>setTimeout(r,0));
+        if(job!==normJob||cube!==c)return;
+      }
+    }
+    for(let i=0;i<den.length;i++)den[i]=Math.sqrt(den[i]);
+    c.denominators=den;
+    c.normScale=meanNorm(c,0,0,c.w-1,c.h-1);
+  }
+  $('normStatus').textContent='';applySignal(c,enabled);
+};
+let pendingFile=null,folderFiles=[];
+const isHeader=f=>/\.hdr$/i.test(f.name);
+const parentOf=f=>(f.webkitRelativePath||'').split('/').slice(0,-1).join('/').toLowerCase();
+function matches(header,data){
+  if(!isHeader(header)||isHeader(data))return false;
+  const base=header.name.toLowerCase().slice(0,-4),name=data.name.toLowerCase();
+  return name===base||['.dat','.raw','.img','.bin','.bsq','.bil','.bip'].some(ext=>name===base+ext);
+}
+function chooseFiles(files){
+  if(!files.length)return;
+  if(files.length===2&&files.filter(isHeader).length===1){pendingFile=null;openFiles(files);return}
+  if(files.length!==1){$('status').textContent='Choose one cube or use Open folder.';return}
+  const f=files[0],compatible=g=>isHeader(f)?matches(f,g):matches(g,f);
+  if(pendingFile&&compatible(pendingFile)){const pair=[f,pendingFile];pendingFile=null;openFiles(pair);return}
+  // A file input hides the parent path. Only auto-pair within a known directory.
+  const neighbors=f.webkitRelativePath?folderFiles.filter(g=>parentOf(f)===parentOf(g)&&compatible(g)):[];
+  if(neighbors.length===1){pendingFile=null;openFiles([f,neighbors[0]]);return}
+  pendingFile=f;++opening;loading=false;
+  $('status').textContent=f.name+' selected. '+(neighbors.length>1?'Multiple matches. ':'')+
+    'Choose its matching '+(isHeader(f)?'binary':'header')+' with Open cube, or use Open folder for automatic lookup.';
+}
+$('folderButton').onclick=()=>$('folder').click();
+$('folder').onchange=e=>{
+  folderFiles=[...e.target.files];e.target.value='';
+  const headers=folderFiles.filter(isHeader).sort((a,b)=>a.webkitRelativePath.localeCompare(b.webkitRelativePath));
+  const select=$('folderCube');select.replaceChildren();select.hidden=!headers.length;
+  headers.forEach((f,i)=>select.add(new Option(f.webkitRelativePath,i)));
+  select.onchange=()=>{pendingFile=null;chooseFiles([headers[select.selectedIndex]])};
+  if(headers.length){
+    const wanted=pendingFile;
+    const idx=wanted?headers.findIndex(h=>isHeader(wanted)?h.name===wanted.name:matches(h,wanted)):-1;
+    select.selectedIndex=Math.max(0,idx);select.onchange();
+  }else $('status').textContent='No ENVI headers in the selected folder.';
+};
+$('open').onclick=()=>$('files').click();
+$('files').onchange=e=>{chooseFiles([...e.target.files]);e.target.value=''};
+window.ondragover=e=>{e.preventDefault();document.body.classList.add('drag')};
+window.ondragleave=()=>document.body.classList.remove('drag');
+window.ondrop=e=>{e.preventDefault();document.body.classList.remove('drag');chooseFiles([...e.dataTransfer.files])};
+plot();
+</script></html>
