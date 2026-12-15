@@ -824,9 +824,20 @@ def measurement_sensor(folder, sensor):
     return sensor
 
 
+def resolve_measurement_folder(measurement_folder, sensor):
+    """Select the supplied sensor's copy of a session measurement."""
+    folder = Path(measurement_folder)
+    if sensor is not None and str(sensor).strip():
+        sensor, _, _ = sensor_profile(sensor)
+        parent_camera = folder.parent.name.upper()
+        if parent_camera in SENSOR_PROFILES and parent_camera != sensor:
+            folder = folder.parent.parent / sensor / folder.name
+    return folder.resolve()
+
+
 def run_measurement(measurement_folder, sensor=None, output_dir=None, **options):
     """Convert exactly one completed acquisition, using its parent to match darks."""
-    folder = Path(measurement_folder).resolve()
+    folder = resolve_measurement_folder(measurement_folder, sensor)
     if not folder.is_dir():
         raise FileNotFoundError(f"Measurement folder not found: {folder}")
     if is_ref(folder):
@@ -847,7 +858,7 @@ def run_reflectance(measurement_folder, sensor="", output_dir="", *,
     None or [] disables splitting; specify one or two X cut indices.
     Unlike transmission, all native wavelengths are retained.
     """
-    folder = Path(measurement_folder).resolve()
+    folder = resolve_measurement_folder(measurement_folder, sensor)
     if not folder.is_dir():
         raise FileNotFoundError(f"Measurement folder not found: {folder}")
     if is_ref(folder):
@@ -891,9 +902,10 @@ def run_test(measurement_folder, sensor="", output_dir=""):
     for index, (name, value) in enumerate(arguments, start=1):
         lines.append(f"{index}. {name} ({type(value).__name__}) = {value!r}")
     try:
-        folder = Path(measurement_folder).resolve()
+        folder = resolve_measurement_folder(measurement_folder, sensor)
         destination = measurement_output_dir(folder, measurement_sensor(folder, sensor), output_dir)
         lines.extend((
+            f"Resolved input: {folder}",
             f"Planned DAT: {destination / (folder.name + '.dat')}",
             f"Planned HDR: {destination / (folder.name + '.hdr')}",
         ))

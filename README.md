@@ -130,7 +130,9 @@ Open a Python 3.10 session and use the Python Node with module
 For `D:\SessionFolder\FX10\TA0`, sensor FX10 produces
 `D:\SessionFolder\FX10ENVI\TA0.hdr` and `D:\SessionFolder\FX10ENVI\TA0.dat`. Sensor FX17 routes to
 `D:\SessionFolder\FX17ENVI\`, regardless of the input camera-folder name.
-The input path must still contain the intended camera's raw data and XML.
+The supplied sensor also selects the raw acquisition folder. For example,
+input `FX10/TA0` with sensor `FX17` reads `FX17/TA0` in the same session.
+If that folder is missing, conversion reports its path as an error.
 The output folder is created automatically. An explicit third output-directory
 string is optional.
 
@@ -384,8 +386,8 @@ Only the first argument is required. The sensor is inferred from XML
 Model_Name (FX10/FX17). For a session path `SessionFolder/FX10/TA0`
 or `SessionFolder/FX17/TA0`, the default destination is
 `SessionFolder/<sensor>ENVI`, determined by the supplied sensor, not the
-input camera-folder name. The source acquisition is read from the supplied
-path; its XML camera must match the selected sensor. For other folder layouts,
+input camera-folder name. The source acquisition is read from the selected
+sensor folder. Its XML camera must match the selected sensor. For other folder layouts,
 the legacy sibling ENVI default is retained. An explicit output_dir overrides
 the default. LabVIEW only needs to pass measurement_folder and sensor.
 A missing output directory is created automatically, including parent directories.

@@ -13,9 +13,10 @@ class PipelineTests(unittest.TestCase):
     def test_measurement_destination(self):
         with tempfile.TemporaryDirectory() as tmp:
             session = Path(tmp)
+            for camera in ("FX10", "FX17"):
+                (session / camera / "TA0").mkdir(parents=True)
             for source in ("FX10", "FX17"):
                 folder = session / source / "TA0"
-                folder.mkdir(parents=True)
                 for sensor in ("FX10", "FX17"):
                     expected = session / f"{sensor}ENVI"
                     self.assertEqual(measurement_output_dir(folder, sensor), expected)
@@ -23,9 +24,18 @@ class PipelineTests(unittest.TestCase):
                                                           return_value=[expected / "TA0.hdr"]) as convert:
                         ok, result = labview_convert_measurement(str(folder), sensor)
                         self.assertTrue(ok, result)
-                        self.assertEqual(convert.call_args.args, (sensor, folder.parent, expected))
+                        self.assertEqual(convert.call_args.args, (sensor, session / sensor, expected))
                 self.assertEqual(measurement_output_dir(folder, "FX10", session / "custom"),
                                  session / "custom")
+
+    def test_missing_redirect_does_not_use_other_camera(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Path(tmp)
+            folder = session / "FX10" / "TA0"
+            folder.mkdir(parents=True)
+            ok, report = labview_convert_measurement(str(folder), "FX17")
+            self.assertFalse(ok)
+            self.assertIn(str(session / "FX17" / "TA0"), report)
 
     def test_full_pipeline(self):
         from unittest.mock import patch
