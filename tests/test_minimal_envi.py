@@ -144,7 +144,7 @@ class MinimalConverterTests(unittest.TestCase):
                 with patch.multiple(minimal_envi, **opts, SMOOTH=smoothing, OUTPUT=root/f"minimal_{smoothing}"):
                     hdr = minimal_envi.convert()
                 full = run(root, root/f"full_{smoothing}", cal,
-                           white_refs=(w.name,), wavelength_range=(530,890),
+                           white_refs=(w.name,), datatype="int16", wavelength_range=(530,890),
                            x_range=(1,8), y_range=(1,3), apply_savgol=smoothing,
                            measurements=[sample.name])
                 actual = np.fromfile(hdr.with_suffix(".dat"),"<i2")

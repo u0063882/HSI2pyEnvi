@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from hsi2pyenvi import run, quantize, smooth_spectral, resolve_range, match_references, prepare_response, run_sensor, load_response, read_calibration, sensor_calibration, split_regions, SENSOR_PROFILES, run_measurement, labview_convert_measurement, calibration_for_capture, response_location, mark_response_failure, measurement_output_dir
+from hsi2pyenvi import run, quantize, smooth_spectral, resolve_range, match_references, prepare_response, run_sensor, load_response, read_calibration, sensor_calibration, split_regions, SENSOR_PROFILES, run_transmittance, labview_convert_measurement, calibration_for_capture, response_location, mark_response_failure, measurement_output_dir
 
 
 class PipelineTests(unittest.TestCase):
@@ -78,7 +78,7 @@ class PipelineTests(unittest.TestCase):
             capture("repeat_ignored", 2, [a]*5)
             out = Path(tmp) / "ENVI"
             self.assertEqual(len(match_references(root, exclude_measurements=("repeat",))), 1)
-            paths = run(root, out, calibration, white_refs=("WhiteRef_light",),
+            paths = run(root, out, calibration, white_refs=("WhiteRef_light",), datatype="int16",
                         x_range=(2,6), y_range=(2,-1), wavelength_range=(550,950),
                         apply_savgol=False)
             self.assertEqual(len(paths),1)
@@ -91,7 +91,7 @@ class PipelineTests(unittest.TestCase):
             self.assertIn("samples = 5", header)
             self.assertIn("lines = 3", header)
             with self.assertRaises(FileExistsError):
-                run(root, out, calibration, white_refs=("WhiteRef_light",),
+                run(root, out, calibration, white_refs=("WhiteRef_light",), datatype="int16",
                     x_range=(2,6), y_range=(2,-1), wavelength_range=(550,950),
                     apply_savgol=False)
 
@@ -133,7 +133,9 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(len(paths2), 1)
             self.assertIn("calibrationfile: " + str(calibration), paths2[0].read_text())
             self.assertIn("response_file: " + str(fixed), paths2[0].read_text())
-            np.testing.assert_array_equal(np.fromfile(out2 / "sample.dat", dtype="<i2"), raw)
+            self.assertIn("data type = 4", paths2[0].read_text())
+            np.testing.assert_array_equal(np.fromfile(out2 / "sample.dat", dtype="<f4"),
+                                          (raw / 1e7).astype("<f4"))
             with self.assertRaises(ValueError):
                 load_response("FX17", fixed)
             with self.assertRaises(ValueError):
@@ -143,7 +145,7 @@ class PipelineTests(unittest.TestCase):
             for xml in root17.rglob("*.xml"):
                 xml.write_text(xml.read_text().replace("FX10", "FX17").replace("BinningVertical</Name><Val>2", "BinningVertical</Name><Val>1"))
             out17 = Path(tmp) / "fx17_envi"
-            run_sensor("FX17", root17, out17, reference_root=ref_root, calibration_root=cal_root,
+            run_sensor("FX17", root17, out17, reference_root=ref_root, calibration_root=cal_root, datatype="int16",
                        x_range=(2,6), y_range=(2,-1), wavelength_range=(550,950),
                        apply_savgol=False)
             np.testing.assert_array_equal(np.fromfile(out17 / "sample.dat", dtype="<i2"), 5000)
@@ -152,7 +154,7 @@ class PipelineTests(unittest.TestCase):
             for j in range(5):
                 frame = d + (np.arange(8)[None,:] + j) % 10
                 Image.fromarray(frame.astype(np.uint16)).save(root / "sample" / f"frame{j}.tif")
-            opts = dict(reference_root=ref_root, calibration_root=cal_root,
+            opts = dict(reference_root=ref_root, calibration_root=cal_root, datatype="int16",
                         x_range=(2,6), y_range=(2,-1), wavelength_range=(550,950),
                         apply_savgol=False)
             full = run_sensor("FX10", root, Path(tmp)/"unsplit", split_points=[], **opts)
@@ -173,11 +175,11 @@ class PipelineTests(unittest.TestCase):
             self.assertIn("Yrange: [3 4]", split[1].read_text())
             self.assertIn("lines = 2", split[1].read_text())
             # Explicit acquisitions must not be skipped because of their names.
-            repeat_paths = run_measurement(root / "repeat_ignored",
+            repeat_paths = run_transmittance(root / "repeat_ignored",
                                            output_dir=Path(tmp)/"explicit_repeat", **opts)
             self.assertEqual([p.name for p in repeat_paths], ["repeat_ignored.hdr"])
             # A completed acquisition is supplied as a folder, not a batch root.
-            paths_latest = run_measurement(root / "sample", output_dir=Path(tmp)/"latest", **opts)
+            paths_latest = run_transmittance(root / "sample", output_dir=Path(tmp)/"latest", **opts)
             self.assertEqual([p.name for p in paths_latest], ["sample.hdr"])
             np.testing.assert_array_equal(
                 np.fromfile(paths_latest[0].with_suffix(".dat"), dtype="<i2").reshape(3,5,10),
@@ -287,7 +289,7 @@ class PipelineTests(unittest.TestCase):
                 if folder.name == "Test1":
                     messages.append("WARNING: fallback")
                 return [output / (folder.name + ".hdr")]
-            with patch("run_batch.run_measurement", side_effect=mock_convert) as convert:
+            with patch("run_batch.run_transmittance", side_effect=mock_convert) as convert:
                 result = convert_folder("FX10", root)
                 self.assertEqual([call.args[0].name for call in convert.call_args_list],
                                  ["repeat1", "TA0", "Test1"])
@@ -355,7 +357,7 @@ class PipelineTests(unittest.TestCase):
                     by_binning[b] = (sample, count, path, response)
                 # Mixed spectral modes in one batch use independent WLS and NPZ files.
                 output = tmp / f"output_{sensor}"
-                paths = run_sensor(sensor,root,output,reference_root=refs,split_points=[])
+                paths = run_sensor(sensor,root,output,reference_root=refs,split_points=[], datatype="int16")
                 self.assertEqual(len(paths),4)
                 for b,(sample,count,path,response) in by_binning.items():
                     h = output/(sample.name+".hdr")
@@ -366,13 +368,13 @@ class PipelineTests(unittest.TestCase):
                 # A missing/failed response at one grid cannot affect another grid.
                 sample, count, path, response = by_binning[8]
                 mark_response_failure(sensor, refs/sensor, "test marker", path)
-                fallback = run_measurement(sample,sensor,tmp/f"fallback_{sensor}",
-                                           reference_root=refs,split_points=[])
+                fallback = run_transmittance(sample,sensor,tmp/f"fallback_{sensor}",
+                                           reference_root=refs,split_points=[], datatype="int16")
                 self.assertIn("normalization_status: raw_dn",fallback[0].read_text())
                 np.testing.assert_array_equal(np.fromfile(fallback[0].with_suffix(".dat"),dtype="<f4"),101)
                 other = by_binning[1][0]
-                valid = run_measurement(other,sensor,tmp/f"valid_{sensor}",
-                                        reference_root=refs,split_points=[])
+                valid = run_transmittance(other,sensor,tmp/f"valid_{sensor}",
+                                        reference_root=refs,split_points=[], datatype="int16")
                 self.assertIn("normalization_status: transmittance",valid[0].read_text())
                 xml = sample/(sample.name+".xml")
                 xml.write_text(xml.read_text().replace("BinningVertical</Name><Val>8",

@@ -1,7 +1,7 @@
 """Standalone transmission converter for a completed acquisition."""
 import argparse
 
-from hsi2pyenvi import run_measurement
+from hsi2pyenvi import run_transmittance
 
 
 def main():
@@ -20,7 +20,7 @@ def main():
             parser.error("Choose either --split-three or --split-points")
         if not args.split_three and split_points is None:
             split_points = []
-        paths = run_measurement(args.measurement_folder, args.sensor, args.output_dir,
+        paths = run_transmittance(args.measurement_folder, args.sensor, args.output_dir,
                                 split_points=split_points, split_axis=args.split_axis,
                                 messages=messages)
         print("\n".join(messages + [str(p) for p in paths]))

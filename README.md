@@ -324,9 +324,11 @@ Current sensor defaults retain the full spatial acquisition:
   selected bands, the window is reduced to the largest allowable odd length
   (or smoothing is skipped if the degree is not supported). Missing values
   are omitted in the fit. Exact NaN behaviour still needs MATLAB comparison.
-- Write fraction of direct light, not percent. int16 scale **1e7**,
-  reserved ignore value -32768, round halves away from zero, warn about
-  clipping to [-32767,32767]. Use `--datatype single` for float32 data.
+- Transmission defaults to float32 (`single`, ENVI data type 4) and stores
+  fractions with scale factor 1. Use `--datatype int16` on the batch CLI or
+  `datatype="int16"` with the Python function `run_transmittance` for scaled
+  int16 output (scale **1e7**, ignore value -32768, and a clipping warning).
+  `run_measurement` remains a compatibility alias.
 - ENVI .hdr/.dat pair in BIP interleave, little endian, wavelength and
   FWHM metadata plus processing provenance. The original MATLAB export
   interleave and full description format are not yet verified.
@@ -478,9 +480,10 @@ and binning); the closest matching references in XML creation time are used.
 The Testei references are excluded, as in S02. The first reference frame is
 discarded and outlier frames rejected before averaging. Reflectance is computed
 pixel by pixel as (sample - dark) / (white - dark), clipped below -2, smoothed
-with Savitzky-Golay (11 bands, degree 2), and exported as BIP ENVI int16 with
-scale 10000 and ignore value -32768. Zero denominators are invalid; values
-outside the int16 range are clipped with a warning. All native wavelengths
+with Savitzky-Golay (11 bands, degree 2), and exported as BIP ENVI float32
+(`single`, scale factor 1) by default. Zero denominators are invalid. To use
+scaled int16 output in Python, pass `datatype="int16"` to `run_reflectance`.
+That mode uses scale 10000, ignore value -32768, and a clipping warning. All native wavelengths
 are retained; spectral binning calibration is automatic. No response.npz or
 prerun is required.
 

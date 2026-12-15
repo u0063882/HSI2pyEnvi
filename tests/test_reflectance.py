@@ -47,9 +47,10 @@ class ReflectanceTests(unittest.TestCase):
                 self.assertTrue(ok, msg)
                 hdr = out / "TA0.hdr"
                 self.assertIn("samples = 6", hdr.read_text())
-                np.testing.assert_array_equal(np.fromfile(hdr.with_suffix(".dat"), dtype="<i2"), 2500)
+                self.assertIn("data type = 4", hdr.read_text())
+                np.testing.assert_array_equal(np.fromfile(hdr.with_suffix(".dat"), dtype="<f4"), 0.25)
                 split_out = root / "split"
-                run_reflectance(folder, "FX10", split_out, split_points=[2, 4])
+                run_reflectance(folder, "FX10", split_out, split_points=[2, 4], datatype="int16")
                 for i in range(1, 4):
                     hdr = split_out / f"TA0_{i}.hdr"
                     self.assertIn("normalization_status: reflectance", hdr.read_text())

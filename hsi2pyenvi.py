@@ -623,7 +623,7 @@ def process_measurement(row, output_dir, calibration, response, ref_config, ref_
 
 def run(root, output_dir, calibration_file, *, white_refs=DEFAULT_WHITE, stripe_index=1,
         x_range=(1, math.inf), y_range=(1, math.inf), wavelength_range=(525, 970),
-        datatype="int16", apply_savgol=True, frame_len=11, degree=2,
+        datatype="single", apply_savgol=True, frame_len=11, degree=2,
         measurements=None, overwrite=False, split_points=None, split_axis="X"):
     calibration = read_calibration(calibration_file)
     reference_failure = None
@@ -763,7 +763,7 @@ def load_response(sensor, path):
 
 def run_sensor(sensor, root, output_dir, *, reference_root=None, calibration_root=None,
                x_range=None,
-               y_range=None, wavelength_range=None, datatype="int16",
+               y_range=None, wavelength_range=None, datatype="single",
                apply_savgol=True, frame_len=11, degree=2, measurements=None,
                overwrite=False, split_points=None, split_axis="X",
                reference_failure=None, messages=None):
@@ -835,7 +835,7 @@ def resolve_measurement_folder(measurement_folder, sensor):
     return folder.resolve()
 
 
-def run_measurement(measurement_folder, sensor=None, output_dir=None, **options):
+def run_transmittance(measurement_folder, sensor=None, output_dir=None, **options):
     """Convert exactly one completed acquisition, using its parent to match darks."""
     folder = resolve_measurement_folder(measurement_folder, sensor)
     if not folder.is_dir():
@@ -849,9 +849,13 @@ def run_measurement(measurement_folder, sensor=None, output_dir=None, **options)
     return run_sensor(sensor, folder.parent, destination, measurements=[folder.name], **options)
 
 
+# Preserve the previous Python entry point for existing callers.
+run_measurement = run_transmittance
+
+
 def run_reflectance(measurement_folder, sensor="", output_dir="", *,
                     calibration_root=None, x_range=None, y_range=None,
-                    split_points=None, apply_savgol=True, datatype="int16",
+                    split_points=None, apply_savgol=True, datatype="single",
                     overwrite=False, messages=None):
     """S02 reflectance with local white/dark references and native calibration.
 
@@ -929,7 +933,7 @@ def labview_convert_measurement(measurement_folder, sensor="", output_dir=""):
     """Convert the latest acquisition; return success and newline-separated HDR paths."""
     try:
         messages = []
-        paths = run_measurement(measurement_folder, sensor, output_dir,
+        paths = run_transmittance(measurement_folder, sensor, output_dir,
                                 split_points=[], messages=messages)
         return True, "\n".join(messages + [str(p) for p in paths])
     except Exception as exc:
@@ -963,7 +967,7 @@ def main():
     convert.add_argument("--x-range", nargs=2, type=int)
     convert.add_argument("--y-range", nargs=2, type=int)
     convert.add_argument("--wavelength-range", nargs=2, type=float)
-    convert.add_argument("--datatype", choices=("int16","single"), default="int16")
+    convert.add_argument("--datatype", choices=("int16","single"), default="single")
     convert.add_argument("--no-savgol", action="store_true")
     convert.add_argument("--frame-len", type=int, default=11)
     convert.add_argument("--degree", type=int, default=2)

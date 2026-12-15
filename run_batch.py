@@ -5,7 +5,7 @@ The sensor profiles and reference NPZ files are shared with LabVIEW.
 """
 from pathlib import Path
 
-from hsi2pyenvi import is_ref, run_measurement
+from hsi2pyenvi import is_ref, run_transmittance
 
 
 # ============================================================
@@ -53,7 +53,7 @@ def convert_folder(sensor, root, output_dir=None, *, overwrite=False):
         print(f"\n[{i}/{len(samples)}] {folder.name}")
         messages = []
         try:
-            paths = run_measurement(folder, sensor, destination, overwrite=overwrite,
+            paths = run_transmittance(folder, sensor, destination, overwrite=overwrite,
                                     messages=messages)
             summary["processed"] += 1
             summary["outputs"].extend(paths)
