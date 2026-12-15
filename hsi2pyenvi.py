@@ -803,15 +803,25 @@ def run_sensor(sensor, root, output_dir, *, reference_root=None, calibration_roo
 
 
 def measurement_output_dir(folder, sensor, output_dir=None):
-    """Route Session/FXxx/Measurement to Session/<sensor>Envi."""
+    """Route Session/FXxx/Measurement to Session/<sensor>ENVI."""
     if output_dir:
         return Path(output_dir).resolve()
     folder = Path(folder).resolve()
     sensor, _, _ = sensor_profile(sensor)
     if folder.parent.name.upper() in SENSOR_PROFILES:
-        return folder.parent.parent / f"{sensor}Envi"
+        return folder.parent.parent / f"{sensor}ENVI"
     # Retain the old default for acquisitions outside the session layout.
     return folder.parent / "ENVI"
+
+
+def measurement_sensor(folder, sensor):
+    if sensor is None or not str(sensor).strip():
+        model = read_config(folder)["model"].upper()
+        candidates = [name for name in SENSOR_PROFILES if name in model]
+        if len(candidates) != 1:
+            raise ValueError(f"Cannot determine sensor from Model_Name={model!r}; supply FX10 or FX17")
+        sensor = candidates[0]
+    return sensor
 
 
 def run_measurement(measurement_folder, sensor=None, output_dir=None, **options):
@@ -821,12 +831,7 @@ def run_measurement(measurement_folder, sensor=None, output_dir=None, **options)
         raise FileNotFoundError(f"Measurement folder not found: {folder}")
     if is_ref(folder):
         raise ValueError(f"Expected a sample measurement, not a reference: {folder}")
-    if sensor is None or not str(sensor).strip():
-        model = read_config(folder)["model"].upper()
-        candidates = [name for name in SENSOR_PROFILES if name in model]
-        if len(candidates) != 1:
-            raise ValueError(f"Cannot determine sensor from Model_Name={model!r}; supply FX10 or FX17")
-        sensor = candidates[0]
+    sensor = measurement_sensor(folder, sensor)
     destination = measurement_output_dir(folder, sensor, output_dir)
     if destination.resolve() == folder:
         raise ValueError("Choose an output directory separate from the raw measurement")
@@ -885,6 +890,16 @@ def run_test(measurement_folder, sensor="", output_dir=""):
     lines = ["Python arguments received by run_test"]
     for index, (name, value) in enumerate(arguments, start=1):
         lines.append(f"{index}. {name} ({type(value).__name__}) = {value!r}")
+    try:
+        folder = Path(measurement_folder).resolve()
+        destination = measurement_output_dir(folder, measurement_sensor(folder, sensor), output_dir)
+        lines.extend((
+            f"Planned DAT: {destination / (folder.name + '.dat')}",
+            f"Planned HDR: {destination / (folder.name + '.hdr')}",
+        ))
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        lines.append(f"{type(exc).__name__}: {exc}")
+        return False, "\n".join(lines)
     return True, "\n".join(lines)
 
 
@@ -902,7 +917,8 @@ def labview_convert_measurement(measurement_folder, sensor="", output_dir=""):
     """Convert the latest acquisition; return success and newline-separated HDR paths."""
     try:
         messages = []
-        paths = run_measurement(measurement_folder, sensor, output_dir, messages=messages)
+        paths = run_measurement(measurement_folder, sensor, output_dir,
+                                split_points=[], messages=messages)
         return True, "\n".join(messages + [str(p) for p in paths])
     except Exception as exc:
         return False, f"{type(exc).__name__}: {exc}"

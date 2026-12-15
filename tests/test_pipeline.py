@@ -17,7 +17,7 @@ class PipelineTests(unittest.TestCase):
                 folder = session / source / "TA0"
                 folder.mkdir(parents=True)
                 for sensor in ("FX10", "FX17"):
-                    expected = session / f"{sensor}Envi"
+                    expected = session / f"{sensor}ENVI"
                     self.assertEqual(measurement_output_dir(folder, sensor), expected)
                     with patch("hsi2pyenvi.run_sensor",
                                                           return_value=[expected / "TA0.hdr"]) as convert:
@@ -176,9 +176,9 @@ class PipelineTests(unittest.TestCase):
                 ok, result = labview_convert_measurement(str(root/"sample"))
                 self.assertTrue(ok)
                 self.assertEqual(result, str(paths_latest[0]))
-                self.assertEqual(convert.call_args.args, ("FX10", root, root.parent/"FX10Envi"))
+                self.assertEqual(convert.call_args.args, ("FX10", root, root.parent/"FX10ENVI"))
                 self.assertEqual(convert.call_args.kwargs["measurements"], ["sample"])
-                self.assertNotIn("split_points", convert.call_args.kwargs)
+                self.assertEqual(convert.call_args.kwargs["split_points"], [])
             ok, result = labview_convert_measurement(str(root/"not_present"))
             self.assertFalse(ok)
             self.assertIn("FileNotFoundError", result)
@@ -395,11 +395,3 @@ class PipelineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-
-
-
-
-
-

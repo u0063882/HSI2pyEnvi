@@ -40,7 +40,7 @@ class ReflectanceTests(unittest.TestCase):
             capture(camera_dir / "DarkRef", [dark*0, dark, dark])
             capture(folder / "WhiteRef", [white*0, white, white])
             capture(camera_dir / "WhiteRef_wrong", [white]*3, ExposureTime=20)
-            out = root / "FX10Envi"
+            out = root / "FX10ENVI"
             with patch("hsi2pyenvi.CALIBRATION_ROOT", root / "calibrations"), \
                     patch.dict(SENSOR_PROFILES["FX10"], {"split_points": [2, 4]}):
                 ok, msg = labview_convert_reflectance(str(folder), "FX10")

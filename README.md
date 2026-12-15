@@ -124,12 +124,12 @@ Open a Python 3.10 session and use the Python Node with module
 
 | Mode | Python Node function | Default output |
 | --- | --- | --- |
-| Transmission | `labview_convert_measurement` | Three X-split cubes (sensor presets) |
+| Transmission | `labview_convert_measurement` | One unsplit ENVI pair |
 | Reflectance | `labview_convert_reflectance` | One full cube |
 
 For `D:\SessionFolder\FX10\TA0`, sensor FX10 produces
-`D:\SessionFolder\FX10Envi\TA0*.hdr/.dat`. Sensor FX17 routes to
-`D:\SessionFolder\FX17Envi\`, regardless of the input camera-folder name.
+`D:\SessionFolder\FX10ENVI\TA0.hdr` and `D:\SessionFolder\FX10ENVI\TA0.dat`. Sensor FX17 routes to
+`D:\SessionFolder\FX17ENVI\`, regardless of the input camera-folder name.
 The input path must still contain the intended camera's raw data and XML.
 The output folder is created automatically. An explicit third output-directory
 string is optional.
@@ -383,13 +383,13 @@ labview_convert_measurement(measurement_folder, sensor="", output_dir="")
 Only the first argument is required. The sensor is inferred from XML
 Model_Name (FX10/FX17). For a session path `SessionFolder/FX10/TA0`
 or `SessionFolder/FX17/TA0`, the default destination is
-`SessionFolder/<sensor>Envi`, determined by the supplied sensor, not the
+`SessionFolder/<sensor>ENVI`, determined by the supplied sensor, not the
 input camera-folder name. The source acquisition is read from the supplied
 path; its XML camera must match the selected sensor. For other folder layouts,
 the legacy sibling ENVI default is retained. An explicit output_dir overrides
 the default. LabVIEW only needs to pass measurement_folder and sensor.
 A missing output directory is created automatically, including parent directories.
-The sensor profile determines splitting.
+LabVIEW writes one unsplit pair. The transmission CLI accepts `--split-three` or explicit `--split-points` to request splitting.
 Dark reference matching uses the measurement parent, including the
 measurement's own nested DarkRef folders. A missing precomputed sensor response
 triggers DN fallback. The function processes only this acquisition, returns
@@ -416,7 +416,7 @@ when the diagnostic returns. The message
 lists the argument names, Python types, and values. Quotes and escapes make
 empty strings, whitespace, and line breaks visible. A doubled backslash in the
 display represents one backslash in the received path. Omitted optional inputs
-appear with their default value, `''`. This function only formats the inputs.
+appear with their default value, `''`. The report also shows the planned `.dat` and `.hdr` paths. The diagnostic writes no files.
 
 ## LabVIEW 2024 Q1
 
@@ -488,7 +488,7 @@ in Python with `split_points=[350, 750]` (FX10) or `split_points=[200, 420]`
 (FX17); one cut produces two pieces. None or [] produces one cube.
 Transmission defaults are unchanged. For an exact S02-style spatial crop, call Python directly:
 `run_reflectance(folder, "FX10", output_dir, x_range=(250, 750), split_points=[])`.
-An empty output directory string defaults to SessionFolder/<sensor>Envi,
+An empty output directory string defaults to SessionFolder/<sensor>ENVI,
 created automatically (same routing as transmission). Missing/unusable white or dark references produce
 unmodified float32 DN cubes and a WARNING message with success=True.
 Actual processing errors return False and an error message.
