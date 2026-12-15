@@ -929,7 +929,7 @@ def labview_convert_reflectance(measurement_folder, sensor="", output_dir=""):
         return False, f"{type(exc).__name__}: {exc}"
 
 
-def labview_convert_measurement(measurement_folder, sensor="", output_dir=""):
+def labview_convert_transmittance(measurement_folder, sensor="", output_dir=""):
     """Convert the latest acquisition; return success and newline-separated HDR paths."""
     try:
         messages = []
@@ -938,6 +938,10 @@ def labview_convert_measurement(measurement_folder, sensor="", output_dir=""):
         return True, "\n".join(messages + [str(p) for p in paths])
     except Exception as exc:
         return False, f"{type(exc).__name__}: {exc}"
+
+
+# Compatibility for existing LabVIEW nodes.
+labview_convert_measurement = labview_convert_transmittance
 
 
 def labview_run(sensor, root, output_dir):

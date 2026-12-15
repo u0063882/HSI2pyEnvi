@@ -124,7 +124,7 @@ Open a Python 3.10 session and use the Python Node with module
 
 | Mode | Python Node function | Default output |
 | --- | --- | --- |
-| Transmission | `labview_convert_measurement` | One unsplit ENVI pair |
+| Transmission | `labview_convert_transmittance` | One unsplit ENVI pair |
 | Reflectance | `labview_convert_reflectance` | One full cube |
 
 For `D:\SessionFolder\FX10\TA0`, sensor FX10 produces
@@ -378,10 +378,10 @@ The VS Code test, CLI and LabVIEW entry points use these same settings.
 
 After the camera has finished writing all PNG/TIFF frames and its XML,
 pass the full path of the new measurement folder (e.g. D:/SessionFolder/FX10/TA0)
-to `labview_convert_measurement` in `hsi2pyenvi.py`.
+to `labview_convert_transmittance` in `hsi2pyenvi.py`.
 
 ```python
-labview_convert_measurement(measurement_folder, sensor="", output_dir="")
+labview_convert_transmittance(measurement_folder, sensor="", output_dir="")
 ```
 
 Only the first argument is required. The sensor is inferred from XML
@@ -466,7 +466,7 @@ by the automatic WLS selection.
 
 Use the same `hsi2pyenvi.py` Python module, but select function
 `labview_convert_reflectance` in the Python Node instead of
-`labview_convert_measurement`. The two input strings (measurement_folder, sensor) and output cluster
+`labview_convert_transmittance`. The two input strings (measurement_folder, sensor) and output cluster
 (Boolean, String) are unchanged; output_dir is an optional override:
 
 ```python

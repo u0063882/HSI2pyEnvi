@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from hsi2pyenvi import run, quantize, smooth_spectral, resolve_range, match_references, prepare_response, run_sensor, load_response, read_calibration, sensor_calibration, split_regions, SENSOR_PROFILES, run_transmittance, labview_convert_measurement, calibration_for_capture, response_location, mark_response_failure, measurement_output_dir
+from hsi2pyenvi import run, quantize, smooth_spectral, resolve_range, match_references, prepare_response, run_sensor, load_response, read_calibration, sensor_calibration, split_regions, SENSOR_PROFILES, run_transmittance, labview_convert_transmittance, calibration_for_capture, response_location, mark_response_failure, measurement_output_dir
 
 
 class PipelineTests(unittest.TestCase):
@@ -22,7 +22,7 @@ class PipelineTests(unittest.TestCase):
                     self.assertEqual(measurement_output_dir(folder, sensor), expected)
                     with patch("hsi2pyenvi.run_sensor",
                                                           return_value=[expected / "TA0.hdr"]) as convert:
-                        ok, result = labview_convert_measurement(str(folder), sensor)
+                        ok, result = labview_convert_transmittance(str(folder), sensor)
                         self.assertTrue(ok, result)
                         self.assertEqual(convert.call_args.args, (sensor, session / sensor, expected))
                 self.assertEqual(measurement_output_dir(folder, "FX10", session / "custom"),
@@ -33,7 +33,7 @@ class PipelineTests(unittest.TestCase):
             session = Path(tmp)
             folder = session / "FX10" / "TA0"
             folder.mkdir(parents=True)
-            ok, report = labview_convert_measurement(str(folder), "FX17")
+            ok, report = labview_convert_transmittance(str(folder), "FX17")
             self.assertFalse(ok)
             self.assertIn(str(session / "FX17" / "TA0"), report)
 
@@ -185,13 +185,13 @@ class PipelineTests(unittest.TestCase):
                 np.fromfile(paths_latest[0].with_suffix(".dat"), dtype="<i2").reshape(3,5,10),
                 expected)
             with patch("hsi2pyenvi.run_sensor", return_value=paths_latest) as convert:
-                ok, result = labview_convert_measurement(str(root/"sample"))
+                ok, result = labview_convert_transmittance(str(root/"sample"))
                 self.assertTrue(ok)
                 self.assertEqual(result, str(paths_latest[0]))
                 self.assertEqual(convert.call_args.args, ("FX10", root, root.parent/"FX10ENVI"))
                 self.assertEqual(convert.call_args.kwargs["measurements"], ["sample"])
                 self.assertEqual(convert.call_args.kwargs["split_points"], [])
-            ok, result = labview_convert_measurement(str(root/"not_present"))
+            ok, result = labview_convert_transmittance(str(root/"not_present"))
             self.assertFalse(ok)
             self.assertIn("FileNotFoundError", result)
             # Sensor presets are in original (not cropped) X coordinates.
@@ -259,7 +259,7 @@ class PipelineTests(unittest.TestCase):
                     np.testing.assert_array_equal(np.concatenate(parts,axis=1),raw_expected)
                 with patch("hsi2pyenvi.run_sensor", wraps=lambda *args, **kw: run_sensor(
                         *args, **(kw | opts))) as mocked:
-                    ok, message = labview_convert_measurement(str(root/"sample"),
+                    ok, message = labview_convert_transmittance(str(root/"sample"),
                                                              output_dir=str(Path(tmp)/"lvraw"))
                     self.assertTrue(ok)
                     self.assertIn("WARNING:",message)
